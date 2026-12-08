@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <title>ちびっこギャング ワイルズ — 3D冒険サバイバル</title>
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="wilds-canvas"></canvas>
+
+      <!-- Projected World Layers (Stamina Wheel, Damage Popups, Enemy HP) -->
+      <div id="world-overlay-root" aria-hidden="true">
+        <div id="enemy-bar-layer"></div>
+        <div id="world-popup-layer"></div>
+        <div id="stamina-wheel-wrap" class="stamina-wheel-wrap hidden">
+          <svg width="44" height="44" viewBox="0 0 44 44">
+            <circle cx="22" cy="22" r="16" class="stamina-bg" />
+            <circle id="stamina-fg-circle" cx="22" cy="22" r="16" class="stamina-fg" />
+            <circle id="stamina-bonus-circle" cx="22" cy="22" r="16" class="stamina-bonus" />
+          </svg>
+        </div>
+      </div>
+
+      <!-- In-Game Minimalist TotK-Style HUD -->
+      <div id="wilds-hud" class="wilds-hud hidden">
+        <div class="hud-top-left">
+          <div class="hud-hearts" id="hud-hearts"></div>
+          <div class="hud-vitals-row">
+            <span class="hud-temp-pill" id="hud-temp">🌡️ 18°C</span>
+            <span class="hud-arrow-pill" id="hud-arrows">🏹 18</span>
+          </div>
+          <div class="hud-buffs" id="hud-buffs"></div>
+        </div>
+
+        <div class="hud-top-banners">
+          <div class="biome-banner hidden" id="biome-banner"></div>
+          <div class="toast-banner hidden" id="toast-banner"></div>
+        </div>
+
+        <div class="hud-top-right">
+          <canvas id="minimap-canvas" width="104" height="104"></canvas>
+          <div class="hud-top-btns">
+            <button id="btn-open-bag" class="hud-icon-btn" type="button" title="ポーチ / 料理 / 合体 [B]">🎒</button>
+            <button id="btn-open-bp" class="hud-icon-btn" type="button" title="設計図ブループリント">📐</button>
+            <button id="btn-toggle-audio" class="hud-icon-btn" type="button" title="BGM / SE 切替">🔊</button>
+            <button id="btn-to-title" class="hud-icon-btn" type="button" title="タイトルへ">🏠</button>
+          </div>
+        </div>
+
+        <div class="context-prompt hidden" id="context-prompt"></div>
+
+        <!-- Mobile / Touch Virtual Joystick -->
+        <div class="hud-bottom-left">
+          <div class="touch-joystick" id="touch-joystick">
+            <div class="touch-joystick-knob" id="touch-joystick-knob"></div>
+          </div>
+          <div class="pc-hints" id="pc-hints">WASD移動 / ドラッグ視点 / Space跳躍・滑空 / 左クリック攻撃 / Gつかむ / V合体 / Eアクション</div>
+        </div>
+
+        <!-- Weapon Card & Quick Abilities -->
+        <div class="hud-bottom-right">
+          <div class="ability-bar">
+            <button id="qbtn-ultrahand" class="ability-btn" type="button">🖐️ <small>G</small></button>
+            <button id="qbtn-fuse" class="ability-btn" type="button">⚒️ <small>V</small></button>
+            <button id="qbtn-power" class="ability-btn hidden" type="button">⚡ <small>F</small></button>
+          </div>
+          <div class="weapon-card" id="weapon-card">
+            <div class="wc-top">
+              <span class="wc-name" id="hud-weapon-name">丈夫な木の枝</span>
+              <span class="wc-bat" id="hud-battery-text">🔋 100%</span>
+            </div>
+            <div class="wc-sub" id="hud-weapon-sub">威力 8</div>
+            <div class="wc-bars">
+              <div class="wc-track"><div class="wc-fill-dur" id="hud-weapon-dur"></div></div>
+              <div class="wc-track"><div class="wc-fill-bat" id="hud-battery-fill"></div></div>
+            </div>
+          </div>
+          <!-- Touch Action Pad (auto-shown on mobile / narrow viewport) -->
+          <div class="touch-actions" id="touch-actions">
+            <button id="tbtn-interact" class="tact-btn tact-act" type="button">E</button>
+            <button id="tbtn-dodge" class="tact-btn" type="button">回避</button>
+            <button id="tbtn-attack" class="tact-btn tact-atk" type="button">⚔️</button>
+            <button id="tbtn-jump" class="tact-btn tact-jump" type="button">跳/🪂</button>
+            <button id="tbtn-ultrahand" class="tact-btn" type="button">🖐️</button>
+            <button id="tbtn-fuse" class="tact-btn" type="button">⚒️</button>
+            <button id="tbtn-power" class="tact-btn" type="button">⚡</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bag / Cook / Fuse / Blueprints / Map Modal -->
+      <section id="bag-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+        <div class="modal-card">
+          <div class="modal-header">
+            <h2>🎒 冒険ポーチ ＆ ゾナウギア</h2>
+            <button id="btn-close-bag" class="close-btn" type="button" aria-label="閉じる">✕</button>
+          </div>
+          <div class="modal-tabs">
+            <button class="tab-btn tab-active" data-bag-tab="cook" type="button">🍳 料理</button>
+            <button class="tab-btn" data-bag-tab="weapons" type="button">⚒️ 武器合体</button>
+            <button class="tab-btn" data-bag-tab="blueprints" type="button">📐 設計図</button>
+            <button class="tab-btn" data-bag-tab="map" type="button">🗺️ 冒険</button>
+          </div>
+          <div id="bag-modal-body" class="bag-modal-body"></div>
+        </div>
+      </section>
+
+      <!-- Sky Boss Victory Modal -->
+      <section id="victory-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+        <div class="modal-card victory-card">
+          <h2>👑 天空の覇者・完全制覇！</h2>
+          <p class="modal-sub">ちびっこギャングは空島と地上すべての冒険を制覇した！</p>
+          <div id="victory-summary" class="victory-summary"></div>
+          <div class="bag-row-actions" style="justify-content:center;margin-top:14px">
+            <button id="btn-victory-continue" class="primary-sm-btn" type="button">自由冒険をつづける</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Live 3D Title Overlay -->
+      <section id="title-overlay" class="title-overlay" aria-label="タイトル画面">
+        <div class="title-top-badge">3D OPEN-WORLD SURVIVAL ADVENTURE</div>
+        <div class="title-bottom-dock">
+          <h1 class="title-logo">ちびっこギャング <span class="title-accent">ワイルズ</span></h1>
+          <div class="title-btn-group">
+            <button id="btn-continue" class="title-btn-primary hidden" type="button">つづきから冒険する</button>
+            <button id="btn-new-game" class="title-btn-primary" type="button">冒険を始める</button>
+          </div>
+        </div>
+      </section>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
