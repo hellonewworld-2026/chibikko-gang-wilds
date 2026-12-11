@@ -26,9 +26,11 @@ export class WildsInputController {
   private pendingRotate = false;
   private pendingGlider = false;
   private pendingBowRelease = false;
+  private pendingLockOn = false;
   private pendingScroll = 0;
   private bowHeld = false;
   private touchSprint = false;
+  private lastOrbitTime = -10;
 
   private readonly joyEl: HTMLElement | null;
   private readonly joyKnobEl: HTMLElement | null;
@@ -97,6 +99,9 @@ export class WildsInputController {
     bindPress('tbtn-power', () => {
       this.pendingPower = true;
     });
+    bindPress('tbtn-lockon', () => {
+      this.pendingLockOn = true;
+    });
   }
 
   private handleKeyDown = (e: KeyboardEvent): void => {
@@ -145,6 +150,9 @@ export class WildsInputController {
       case 'KeyB':
         this.cb.onToggleBag();
         break;
+      case 'KeyL':
+        this.pendingLockOn = true;
+        break;
     }
   };
 
@@ -154,6 +162,11 @@ export class WildsInputController {
 
   private handleCanvasPointerDown = (e: PointerEvent): void => {
     if (this.isModalBlocking()) return;
+    if (e.button === 1) {
+      e.preventDefault();
+      this.pendingLockOn = true;
+      return;
+    }
     if (e.button === 2) {
       this.bowHeld = true;
       return;
@@ -186,6 +199,9 @@ export class WildsInputController {
       this.lastDragY = e.clientY;
       this.cameraYaw -= dx * 0.0065;
       this.cameraPitch = Math.max(-0.18, Math.min(0.95, this.cameraPitch + dy * 0.005));
+      if (Math.hypot(dx, dy) > 1.2) {
+        this.lastOrbitTime = performance.now() * 0.001;
+      }
     }
   };
 
@@ -259,6 +275,7 @@ export class WildsInputController {
       bowHeld: this.bowHeld,
       bowReleasePressed: this.pendingBowRelease,
       gliderTogglePressed: this.pendingGlider,
+      lockOnTogglePressed: this.pendingLockOn,
       scrollDelta: this.pendingScroll,
     };
 
@@ -270,9 +287,35 @@ export class WildsInputController {
     this.pendingRotate = false;
     this.pendingGlider = false;
     this.pendingBowRelease = false;
+    this.pendingLockOn = false;
     this.pendingScroll = 0;
 
     return out;
+  }
+
+  public applyCameraAutoFollow(
+    playerYaw: number,
+    moveX: number,
+    moveZ: number,
+    lockedYaw: number | null,
+    dt: number
+  ): void {
+    const nowSec = performance.now() * 0.001;
+    const isManualOrbiting = this.dragPointerId !== null || nowSec - this.lastOrbitTime < 1.35;
+
+    if (lockedYaw !== null && !this.bowHeld) {
+      let diff = ((lockedYaw - this.cameraYaw + Math.PI) % (Math.PI * 2)) - Math.PI;
+      if (diff < -Math.PI) diff += Math.PI * 2;
+      this.cameraYaw += diff * Math.min(1, dt * 6.5);
+      return;
+    }
+
+    // Gentle auto-follow behind Chibikko when strafing/turning without manual camera drag
+    if (!isManualOrbiting && !this.bowHeld && Math.abs(moveX) > 0.25 && moveZ >= -0.2) {
+      let diff = ((playerYaw - this.cameraYaw + Math.PI) % (Math.PI * 2)) - Math.PI;
+      if (diff < -Math.PI) diff += Math.PI * 2;
+      this.cameraYaw += diff * Math.min(1, dt * 1.45);
+    }
   }
 
   public triggerAttack(): void {

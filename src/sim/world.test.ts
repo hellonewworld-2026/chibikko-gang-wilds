@@ -2,11 +2,13 @@ import { describe, expect, it } from 'vitest';
 import type { WildsInput } from './types';
 import {
   createWildsWorldState,
+  getNextObjectiveHint,
   interactContext,
   performBowShot,
   performDodge,
   performPlayerAttack,
   stepWildsWorld,
+  toggleLockOn,
 } from './world';
 import { SKY_ISLANDS, SKY_UPDRAFTS, getTerrainHeight } from '../world/terrain';
 
@@ -27,6 +29,7 @@ function idleInput(over: Partial<WildsInput> = {}): WildsInput {
     bowHeld: false,
     bowReleasePressed: false,
     gliderTogglePressed: false,
+    lockOnTogglePressed: false,
     scrollDelta: 0,
     ...over,
   };
@@ -159,5 +162,66 @@ describe('3D World Simulation Mechanics', () => {
     for (let i = 0; i < 6; i++) stepWildsWorld(state, idleInput(), 0.04);
     expect(state.currentBiome).toBe('sky');
     expect(state.player.y).toBeCloseTo(citadel.y, 1);
+  });
+
+  it('supports Z-targeting toggleLockOn to acquire and release nearest enemy', () => {
+    const state = createWildsWorldState();
+    state.phase = 'playing';
+    const target = state.enemies.find((e) => e.kind !== 'sky_boss')!;
+    state.player.x = target.x;
+    state.player.y = target.y;
+    state.player.z = target.z + 6;
+
+    const locked = toggleLockOn(state, 0);
+    expect(locked?.id).toBe(target.id);
+    expect(state.player.lockOnEnemyId).toBe(target.id);
+
+    // Calling again releases lock-on
+    expect(toggleLockOn(state, 0)).toBeNull();
+    expect(state.player.lockOnEnemyId).toBeNull();
+  });
+
+  it('grants coyote-time jump shortly after becoming airborne and buffers pre-landing jump input', () => {
+    const state = createWildsWorldState();
+    state.phase = 'playing';
+    const floor = getTerrainHeight(0, 62);
+    state.player.x = 0;
+    state.player.z = 62;
+    state.player.y = floor + 0.6;
+    state.player.mode = 'air';
+    state.player.coyoteTimer = 0.12;
+    state.player.vy = -1;
+
+    stepWildsWorld(state, idleInput({ jumpPressed: true }), 0.02);
+    expect(state.player.vy).toBeGreaterThan(7.5);
+    expect(state.player.coyoteTimer).toBe(0);
+
+    // Jump input buffer: press jump slightly before landing, then hit ground next frame
+    state.player.y = floor + 0.08;
+    state.player.vy = -6;
+    state.player.coyoteTimer = 0;
+    state.player.jumpBufferTimer = 0.12;
+    stepWildsWorld(state, idleInput(), 0.02); // lands
+    expect(state.player.mode).toBe('ground');
+    stepWildsWorld(state, idleInput(), 0.02); // buffered jump fires immediately!
+    expect(state.player.mode).toBe('air');
+    expect(state.player.vy).toBeGreaterThan(7.5);
+  });
+
+  it('progresses adventure objective hints from cooking to fuse, shrines, boss, and victory', () => {
+    const state = createWildsWorldState();
+    expect(getNextObjectiveHint(state)).toContain('料理');
+
+    state.stats.dishesCooked = 1;
+    expect(getNextObjectiveHint(state)).toContain('合体');
+
+    state.player.weapons[0].fuseId = 'boulder';
+    expect(getNextObjectiveHint(state)).toContain('祠');
+
+    state.stats.shrinesCleared = state.shrines.length;
+    expect(getNextObjectiveHint(state)).toContain('空島の機神');
+
+    state.stats.bossDefeated = true;
+    expect(getNextObjectiveHint(state)).toContain('全制覇');
   });
 });

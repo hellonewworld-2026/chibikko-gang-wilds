@@ -9,10 +9,14 @@
     <div id="app">
       <canvas id="wilds-canvas"></canvas>
 
-      <!-- Projected World Layers (Stamina Wheel, Damage Popups, Enemy HP) -->
+      <!-- Projected World Layers (Stamina Wheel, Lock-On Reticle, Damage Popups, Enemy HP) -->
       <div id="world-overlay-root" aria-hidden="true">
         <div id="enemy-bar-layer"></div>
         <div id="world-popup-layer"></div>
+        <div id="lockon-reticle" class="lockon-reticle hidden">
+          <div class="lockon-diamond"></div>
+          <div class="lockon-label" id="lockon-label"></div>
+        </div>
         <div id="stamina-wheel-wrap" class="stamina-wheel-wrap hidden">
           <svg width="44" height="44" viewBox="0 0 44 44">
             <circle cx="22" cy="22" r="16" class="stamina-bg" />
@@ -30,6 +34,7 @@
             <span class="hud-temp-pill" id="hud-temp">🌡️ 18°C</span>
             <span class="hud-arrow-pill" id="hud-arrows">🏹 18</span>
           </div>
+          <div class="hud-objective-pill" id="hud-objective">① 街道を下り焚き火（E）で料理を作ろう</div>
           <div class="hud-buffs" id="hud-buffs"></div>
         </div>
 
@@ -55,12 +60,13 @@
           <div class="touch-joystick" id="touch-joystick">
             <div class="touch-joystick-knob" id="touch-joystick-knob"></div>
           </div>
-          <div class="pc-hints" id="pc-hints">WASD移動 / ドラッグ視点 / Space跳躍・滑空 / 左クリック攻撃 / Gつかむ / V合体 / Eアクション</div>
+          <div class="pc-hints" id="pc-hints">WASD移動 / ドラッグ視点 / Space跳躍・滑空 / 左クリック攻撃 / L注目 / Gつかむ / V合体 / Eアクション</div>
         </div>
 
         <!-- Weapon Card & Quick Abilities -->
         <div class="hud-bottom-right">
           <div class="ability-bar">
+            <button id="qbtn-lockon" class="ability-btn" type="button" title="敵に注目 [L]">🎯 <small>L</small></button>
             <button id="qbtn-ultrahand" class="ability-btn" type="button">🖐️ <small>G</small></button>
             <button id="qbtn-fuse" class="ability-btn" type="button">⚒️ <small>V</small></button>
             <button id="qbtn-power" class="ability-btn hidden" type="button">⚡ <small>F</small></button>
@@ -79,9 +85,10 @@
           <!-- Touch Action Pad (auto-shown on mobile / narrow viewport) -->
           <div class="touch-actions" id="touch-actions">
             <button id="tbtn-interact" class="tact-btn tact-act" type="button">E</button>
-            <button id="tbtn-dodge" class="tact-btn" type="button">回避</button>
+            <button id="tbtn-lockon" class="tact-btn" type="button">🎯</button>
             <button id="tbtn-attack" class="tact-btn tact-atk" type="button">⚔️</button>
             <button id="tbtn-jump" class="tact-btn tact-jump" type="button">跳/🪂</button>
+            <button id="tbtn-dodge" class="tact-btn" type="button">回避</button>
             <button id="tbtn-ultrahand" class="tact-btn" type="button">🖐️</button>
             <button id="tbtn-fuse" class="tact-btn" type="button">⚒️</button>
             <button id="tbtn-power" class="tact-btn" type="button">⚡</button>

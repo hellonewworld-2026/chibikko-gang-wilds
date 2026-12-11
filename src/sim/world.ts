@@ -70,6 +70,11 @@ function wrapAngle(a: number): number {
   return r;
 }
 
+function lerpAngle(current: number, target: number, alpha: number): number {
+  const diff = wrapAngle(target - current);
+  return wrapAngle(current + diff * Math.min(1, Math.max(0, alpha)));
+}
+
 function seededRand(seed: number): () => number {
   let s = seed % 2147483647;
   if (s <= 0) s += 2147483646;
@@ -394,6 +399,11 @@ export function createWildsWorldState(): WildsWorldState {
       ],
       mountedContraptionId: null,
       coldDamageAccum: 0,
+      coyoteTimer: 0,
+      jumpBufferTimer: 0,
+      landingSquash: 0,
+      lockOnEnemyId: null,
+      dustAccum: 0,
     },
     materials: {
       apple: 4,
@@ -1066,37 +1076,64 @@ export function stepWildsWorld(
       }
     } else {
       // 'ground' or 'air'
+      p.landingSquash = Math.max(0, p.landingSquash - realDt * 4.2);
+      p.coyoteTimer = p.mode === 'ground' ? 0.14 : Math.max(0, p.coyoteTimer - dt);
+      if (input.jumpPressed) {
+        p.jumpBufferTimer = 0.14;
+      } else {
+        p.jumpBufferTimer = Math.max(0, p.jumpBufferTimer - dt);
+      }
+
+      if (input.lockOnTogglePressed) {
+        toggleLockOn(state, input.cameraYaw);
+      }
+
+      // Validate active Z-targeting lock-on enemy
+      let lockedEnemy: EnemyEntity | null = null;
+      if (p.lockOnEnemyId) {
+        const cand = state.enemies.find((e) => e.id === p.lockOnEnemyId && e.state !== 'dead') ?? null;
+        if (cand && Math.hypot(cand.x - p.x, cand.z - p.z) <= 28) {
+          lockedEnemy = cand;
+        } else {
+          p.lockOnEnemyId = null;
+        }
+      }
+
       if (p.dodgeTimer <= 0) {
         const accel = p.mode === 'ground' ? 22 : 10;
         const targetVx = moveX * baseSpeed;
         const targetVz = moveZ * baseSpeed;
         p.vx += (targetVx - p.vx) * Math.min(1, accel * dt);
         p.vz += (targetVz - p.vz) * Math.min(1, accel * dt);
-        if (moveMag > 0.12 && !p.bowAiming) {
-          p.yaw = Math.atan2(-moveX, -moveZ);
+        if (lockedEnemy && !p.bowAiming) {
+          const targetYaw = Math.atan2(-(lockedEnemy.x - p.x), -(lockedEnemy.z - p.z));
+          p.yaw = lerpAngle(p.yaw, targetYaw, 16 * dt);
+        } else if (moveMag > 0.12 && !p.bowAiming) {
+          const targetYaw = Math.atan2(-moveX, -moveZ);
+          p.yaw = lerpAngle(p.yaw, targetYaw, 14 * dt);
         }
       }
       if (p.bowAiming) {
-        p.yaw = input.cameraYaw;
+        p.yaw = lerpAngle(p.yaw, input.cameraYaw, 20 * dt);
       }
 
       if (sprinting) {
         consumeStamina(p, 15 * dt);
       }
 
-      // Jump / Paraglider activation
-      if (input.jumpPressed) {
-        if (p.mode === 'ground') {
-          p.vy = 8.9;
-          p.mode = 'air';
-          cb?.onSfx?.('jump');
-        } else if (p.mode === 'air' && p.stamina > 8 && !p.staminaExhausted) {
-          p.mode = 'gliding';
-          p.vy = Math.max(-1.0, p.vy);
-          cb?.onSfx?.('glideOpen');
-        }
-      } else if (input.gliderTogglePressed && p.mode === 'air' && p.stamina > 8 && !p.staminaExhausted) {
+      // Jump (with Coyote Time + Jump Buffer) / Paraglider activation
+      const canGroundJump = p.mode === 'ground' || p.coyoteTimer > 0;
+      if (p.jumpBufferTimer > 0 && canGroundJump) {
+        p.vy = 9.1;
+        p.mode = 'air';
+        p.coyoteTimer = 0;
+        p.jumpBufferTimer = 0;
+        p.landingSquash = 0.35;
+        addVfx(state, 'dust', p.x, p.y + 0.15, p.z, '#e2e8f0', 0.85, 0.32);
+        cb?.onSfx?.('jump');
+      } else if ((input.jumpPressed || input.gliderTogglePressed) && p.mode === 'air' && p.stamina > 8 && !p.staminaExhausted) {
         p.mode = 'gliding';
+        p.jumpBufferTimer = 0;
         p.vy = Math.max(-1.0, p.vy);
         cb?.onSfx?.('glideOpen');
       }
@@ -1104,7 +1141,6 @@ export function stepWildsWorld(
       // Gravity + Air updraft lift check
       const up = p.mode === 'air' ? isInUpdraft(p.x, p.y, p.z, state.campfires) : null;
       if (up && !p.staminaExhausted && p.vy < 0) {
-        // Thermal hints / mild uplift
         p.vy -= 14 * dt;
       } else {
         p.vy -= 22.5 * dt;
@@ -1129,6 +1165,8 @@ export function stepWildsWorld(
         p.vy = 0;
         p.vz = 0;
       } else {
+        const wasAir = p.mode === 'air';
+        const prevVy = p.vy;
         p.x = nextX;
         p.z = nextZ;
         p.y += p.vy * dt;
@@ -1138,10 +1176,14 @@ export function stepWildsWorld(
           p.y = WATER_LEVEL - 0.55;
           p.vy = 0;
           p.mode = 'swimming';
+          addVfx(state, 'splash', p.x, WATER_LEVEL + 0.08, p.z, '#bae6fd', 1.4, 0.45);
         } else if (p.y <= landedSurf.floorY) {
-          if (p.mode === 'air' && p.vy < -18) {
-            // Hard landing fall damage if didn't deploy paraglider
-            applyPlayerDamage(state, Math.min(8, Math.floor((-p.vy - 16) * 0.8)), cb);
+          if (wasAir && prevVy < -18) {
+            applyPlayerDamage(state, Math.min(8, Math.floor((-prevVy - 16) * 0.8)), cb);
+          }
+          if (wasAir && prevVy < -4.5) {
+            p.landingSquash = Math.min(1, Math.abs(prevVy) / 14);
+            addVfx(state, 'dust', p.x, landedSurf.floorY + 0.12, p.z, '#e2e8f0', 1.0, 0.36);
           }
           p.y = landedSurf.floorY;
           p.vy = 0;
@@ -1151,8 +1193,16 @@ export function stepWildsWorld(
         }
       }
 
-      if (p.mode === 'ground' && Math.hypot(p.vx, p.vz) > 0.8) {
-        p.walkPhase += Math.hypot(p.vx, p.vz) * dt * 1.45;
+      const horizSpd = Math.hypot(p.vx, p.vz);
+      if (p.mode === 'ground' && horizSpd > 0.8) {
+        p.walkPhase += horizSpd * dt * 1.45;
+        if (sprinting || p.dodgeTimer > 0) {
+          p.dustAccum += dt;
+          if (p.dustAccum >= 0.16) {
+            p.dustAccum = 0;
+            addVfx(state, 'dust', p.x, p.y + 0.1, p.z, '#f1f5f9', 0.62, 0.3);
+          }
+        }
       }
     }
 
@@ -1418,6 +1468,58 @@ function stepEnemies(state: WildsWorldState, dt: number, cb?: WildsSimCallbacks)
       }
     }
   }
+}
+
+export function toggleLockOn(state: WildsWorldState, cameraYaw: number): EnemyEntity | null {
+  const p = state.player;
+  if (p.lockOnEnemyId) {
+    p.lockOnEnemyId = null;
+    return null;
+  }
+  const fwdX = -Math.sin(cameraYaw);
+  const fwdZ = -Math.cos(cameraYaw);
+  let best: EnemyEntity | null = null;
+  let bestScore = Infinity;
+
+  for (const e of state.enemies) {
+    if (e.state === 'dead') continue;
+    const dx = e.x - p.x;
+    const dz = e.z - p.z;
+    const dy = Math.abs(e.y - p.y);
+    const dist = Math.hypot(dx, dz);
+    if (dist > 24 || dy > 10) continue;
+    const dot = dist > 0.1 ? (dx / dist) * fwdX + (dz / dist) * fwdZ : 1;
+    // Prefer enemies in front of camera and closer
+    const score = dist * (1.35 - Math.max(-0.4, dot) * 0.65);
+    if (score < bestScore) {
+      bestScore = score;
+      best = e;
+    }
+  }
+
+  if (best) {
+    p.lockOnEnemyId = best.id;
+    state.toastText = `🎯 ロックオン: ${best.nameJa}`;
+    state.toastTimer = 1.6;
+  }
+  return best;
+}
+
+export function getNextObjectiveHint(state: Readonly<WildsWorldState>): string {
+  if (state.stats.bossDefeated) {
+    return '👑 全制覇達成！自由探索・クラフトを楽しもう';
+  }
+  if (state.stats.dishesCooked === 0) {
+    return '① 街道を下り焚き火（E）で料理を作ろう';
+  }
+  const hasFused = state.player.weapons.some((w) => w.fuseId !== null);
+  if (!hasFused) {
+    return '② Vキーで武器をスクラビルド合体しよう';
+  }
+  if (state.stats.shrinesCleared < state.shrines.length) {
+    return `③ 試練の祠を巡りハートを増やそう (${state.stats.shrinesCleared}/${state.shrines.length})`;
+  }
+  return '④ 上昇気流/エアバイクで空島の機神を討伐！';
 }
 
 export { FUSE_SPECS };

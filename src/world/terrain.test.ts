@@ -6,8 +6,10 @@ import {
   getBiomeLabelJa,
   getTerrainHeight,
   getTerrainNormal,
+  getTrailFactor,
   isInUpdraft,
   OUTPOST_DEFS,
+  RUIN_ARCHWAYS,
   sampleWalkableSurface,
   SHRINE_DEFS,
   SKY_ISLANDS,
@@ -88,5 +90,14 @@ describe('3D Terrain & Sky Islands', () => {
 
     const warmed = getAmbientTempC(-64, 24, -120, 12, true, true, { ...noBuff, coldResist: 60 });
     expect(warmed.effectiveC).toBeGreaterThan(20);
+  });
+
+  it('computes beaten-earth trail weights along main adventure roads and defines scenic ruin archways', () => {
+    // Directly on the Lookout -> Base Camp road at (0, 65)
+    expect(getTrailFactor(0, 65)).toBeGreaterThan(0.7);
+    // Far off-road in the wilderness
+    expect(getTrailFactor(-160, 145)).toBe(0);
+    // At least 4 scenic mossy ruin archways framing the trails
+    expect(RUIN_ARCHWAYS.length).toBeGreaterThanOrEqual(4);
   });
 });
