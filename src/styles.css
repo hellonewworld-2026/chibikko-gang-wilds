@@ -112,6 +112,48 @@ body,
   background: linear-gradient(90deg, #ef4444, #f97316);
 }
 
+.lockon-reticle {
+  position: fixed;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  pointer-events: none;
+}
+
+.lockon-diamond {
+  width: 28px;
+  height: 28px;
+  border: 2.5px solid #fde047;
+  box-shadow: 0 0 12px rgba(250, 204, 21, 0.85), inset 0 0 8px rgba(45, 212, 191, 0.55);
+  border-radius: 5px;
+  transform: rotate(45deg);
+  animation: lockonPulse 1.1s ease-in-out infinite;
+}
+
+.lockon-label {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.84);
+  border: 1px solid #fde047;
+  color: #fef08a;
+  font-size: 10.5px;
+  font-weight: 900;
+  white-space: nowrap;
+}
+
+@keyframes lockonPulse {
+  0%, 100% {
+    transform: rotate(45deg) scale(1);
+    opacity: 0.96;
+  }
+  50% {
+    transform: rotate(45deg) scale(1.16);
+    opacity: 0.72;
+  }
+}
+
 /* HUD */
 .wilds-hud {
   position: fixed;
@@ -161,6 +203,19 @@ body,
   background: rgba(15, 23, 42, 0.72);
   border: 1px solid rgba(255, 255, 255, 0.22);
   color: #f8fafc;
+}
+
+.hud-objective-pill {
+  font-size: 11px;
+  font-weight: 800;
+  padding: 4px 10px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.74);
+  border: 1px solid rgba(250, 204, 21, 0.55);
+  color: #fef08a;
+  max-width: 248px;
+  line-height: 1.3;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35);
 }
 
 .temp-cold-danger {
@@ -442,8 +497,13 @@ body,
     width: 82px;
     height: 82px;
   }
+  .hud-objective-pill {
+    font-size: 10px;
+    padding: 3px 8px;
+    max-width: 190px;
+  }
   .hud-top-banners {
-    top: 138px;
+    top: 152px;
     max-width: 92vw;
   }
   .biome-banner {

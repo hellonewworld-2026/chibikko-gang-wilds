@@ -5,7 +5,7 @@ import { hydrateWildsState, readWildsSave, serializeWildsState, writeWildsSave }
 import { WorldRenderer } from './render/worldRenderer';
 import { quickFuseBestAvailable, cycleEquippedWeapon } from './sim/fuse';
 import { toggleOrGrabUltrahand } from './sim/ultrahand';
-import { createWildsWorldState, stepWildsWorld, type WildsSimCallbacks } from './sim/world';
+import { createWildsWorldState, stepWildsWorld, toggleLockOn, type WildsSimCallbacks } from './sim/world';
 import { queryWildsHud, syncWildsHud } from './ui/hud';
 import { WildsModals } from './ui/modals';
 
@@ -79,6 +79,10 @@ canvas.addEventListener('pointerup', (e) => {
 // HUD & Quick Button Wiring
 document.getElementById('btn-open-bag')?.addEventListener('click', () => modals.openBag('cook'));
 document.getElementById('btn-open-bp')?.addEventListener('click', () => modals.openBag('blueprints'));
+document.getElementById('qbtn-lockon')?.addEventListener('click', () => {
+  toggleLockOn(state, input.cameraYaw);
+  audio.playSfx('pickup');
+});
 document.getElementById('qbtn-ultrahand')?.addEventListener('click', () => {
   toggleOrGrabUltrahand(state, input.cameraYaw);
   audio.playSfx('glue');
@@ -113,6 +117,8 @@ function enterWorld(loadSaved: boolean): void {
     if (s) hydrateWildsState(state, s);
   }
   state.phase = 'playing';
+  input.cameraYaw = 0;
+  input.cameraPitch = 0.24;
   audio.unlock();
   audio.startAmbient();
   elTitleOverlay.classList.add('hidden');
@@ -143,10 +149,32 @@ function tick(now: number): void {
     frameInput.moveZ = 0;
     frameInput.attackPressed = false;
     frameInput.jumpPressed = false;
+    frameInput.lockOnTogglePressed = false;
   }
 
   stepWildsWorld(state, frameInput, rawDt, simCallbacks);
   audio.setBiome(state.currentBiome);
+
+  // Smooth Zelda Z-targeting & gentle movement camera auto-follow
+  if (state.phase === 'playing' && !modals.isAnyOpen()) {
+    let lockedYaw: number | null = null;
+    if (state.player.lockOnEnemyId) {
+      const target = state.enemies.find(
+        (e) => e.id === state.player.lockOnEnemyId && e.state !== 'dead'
+      );
+      if (target) {
+        lockedYaw = Math.atan2(-(target.x - state.player.x), -(target.z - state.player.z));
+      }
+    }
+    input.applyCameraAutoFollow(
+      state.player.yaw,
+      frameInput.moveX,
+      frameInput.moveZ,
+      lockedYaw,
+      rawDt
+    );
+    frameInput.cameraYaw = input.cameraYaw;
+  }
 
   const projected = renderer.syncAndRender(
     state,
@@ -157,6 +185,7 @@ function tick(now: number): void {
 
   if (state.phase === 'playing' || state.phase === 'victory') {
     elHud.dataset.mode = state.player.mode;
+    elHud.dataset.lockon = state.player.lockOnEnemyId ?? '';
     syncWildsHud(hud, state, projected, frameInput.cameraYaw);
   }
 

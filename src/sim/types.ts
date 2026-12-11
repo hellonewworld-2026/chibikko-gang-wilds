@@ -212,7 +212,18 @@ export interface DamagePopupEvent {
 
 export interface BurstVfxEvent {
   id: number;
-  kind: 'slash' | 'fire' | 'ice' | 'shock' | 'wind' | 'glue' | 'heal' | 'shrine' | 'boss_laser';
+  kind:
+    | 'slash'
+    | 'fire'
+    | 'ice'
+    | 'shock'
+    | 'wind'
+    | 'glue'
+    | 'heal'
+    | 'shrine'
+    | 'boss_laser'
+    | 'dust'
+    | 'splash';
   x: number;
   y: number;
   z: number;
@@ -278,6 +289,11 @@ export interface PlayerState {
   weapons: EquippedWeapon[];
   mountedContraptionId: string | null;
   coldDamageAccum: number;
+  coyoteTimer: number;
+  jumpBufferTimer: number;
+  landingSquash: number;
+  lockOnEnemyId: string | null;
+  dustAccum: number;
 }
 
 export interface WildsInput {
@@ -297,6 +313,7 @@ export interface WildsInput {
   bowReleasePressed: boolean;
   gliderTogglePressed: boolean;
   scrollDelta: number;
+  lockOnTogglePressed?: boolean;
 }
 
 export type GamePhase = 'title' | 'playing' | 'paused' | 'victory';

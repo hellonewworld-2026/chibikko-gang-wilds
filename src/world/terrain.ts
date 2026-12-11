@@ -181,6 +181,63 @@ export const SUPPLY_DEPOTS: readonly DepotDef[] = [
   },
 ];
 
+export interface TrailSegment {
+  readonly ax: number;
+  readonly az: number;
+  readonly bx: number;
+  readonly bz: number;
+  readonly width: number;
+}
+
+export const WORLD_TRAILS: readonly TrailSegment[] = [
+  // Lookout Cliff -> Base Camp -> Mirror Lake South Shore
+  { ax: 0, az: 76, bx: 0, bz: 54, width: 3.4 },
+  { ax: 0, az: 54, bx: 0, bz: 29, width: 3.2 },
+  // Base Camp -> East Sky Updraft & Ruins Mesa
+  { ax: 0, az: 54, bx: 24, bz: 36, width: 2.9 },
+  { ax: 24, az: 36, bx: 68, bz: 14, width: 2.8 },
+  { ax: 68, az: 14, bx: 112, bz: 18, width: 2.6 },
+  // Base Camp -> West Whispering Forest & Shrine
+  { ax: 0, az: 54, bx: -42, bz: 48, width: 2.9 },
+  { ax: -42, az: 48, bx: -72, bz: 22, width: 2.6 },
+  { ax: -72, az: 22, bx: -108, bz: 38, width: 2.5 },
+  // Mirror Lake West Shore -> Frostpeak Foothill Camp
+  { ax: -26, az: 14, bx: -24, bz: -46, width: 2.8 },
+];
+
+export interface ArchwayLandmark {
+  readonly x: number;
+  readonly z: number;
+  readonly yaw: number;
+  readonly scale: number;
+}
+
+export const RUIN_ARCHWAYS: readonly ArchwayLandmark[] = [
+  { x: 0, z: 65, yaw: 0, scale: 1.15 },
+  { x: 46, z: 24, yaw: -1.1, scale: 1.05 },
+  { x: -38, z: 48, yaw: 1.45, scale: 0.95 },
+  { x: 84, z: -4, yaw: 0.35, scale: 1.25 },
+];
+
+/** Returns 0..1 weight indicating whether (x, z) lies on a scenic beaten-earth road. */
+export function getTrailFactor(x: number, z: number): number {
+  let best = 0;
+  for (const seg of WORLD_TRAILS) {
+    const abx = seg.bx - seg.ax;
+    const abz = seg.bz - seg.az;
+    const lenSq = abx * abx + abz * abz || 1;
+    const t = Math.max(0, Math.min(1, ((x - seg.ax) * abx + (z - seg.az) * abz) / lenSq));
+    const px = seg.ax + abx * t;
+    const pz = seg.az + abz * t;
+    const d = Math.hypot(x - px, z - pz);
+    // Gentle organic edge meander
+    const wiggle = Math.sin(x * 0.22 + z * 0.18) * 0.45;
+    const w = 1 - smoothstep(seg.width * 0.55, seg.width + 1.2, d + wiggle);
+    if (w > best) best = w;
+  }
+  return best;
+}
+
 function smoothstep(edge0: number, edge1: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
   return t * t * (3 - 2 * t);

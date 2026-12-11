@@ -1,11 +1,13 @@
 import type { ProjectedOverlay } from '../render/worldRenderer';
 import { getEffectiveWeaponStats, getEquippedWeapon } from '../sim/fuse';
 import type { WildsWorldState } from '../sim/types';
+import { getNextObjectiveHint } from '../sim/world';
 import { SKY_ISLANDS, WORLD_HALF_EXTENT } from '../world/terrain';
 
 export interface WildsHudElements {
   heartsRow: HTMLElement;
   tempPill: HTMLElement;
+  objectivePill: HTMLElement;
   buffsRow: HTMLElement;
   biomeBanner: HTMLElement;
   toastBanner: HTMLElement;
@@ -20,8 +22,11 @@ export interface WildsHudElements {
   staminaOverlay: HTMLElement;
   staminaCircle: SVGCircleElement;
   staminaBonusCircle: SVGCircleElement;
+  lockOnReticle: HTMLElement;
+  lockOnLabel: HTMLElement;
   popupLayer: HTMLElement;
   enemyBarsLayer: HTMLElement;
+  btnLockOn: HTMLButtonElement;
   btnUltrahand: HTMLButtonElement;
   btnPower: HTMLButtonElement;
 }
@@ -30,6 +35,7 @@ export function queryWildsHud(): WildsHudElements {
   return {
     heartsRow: document.getElementById('hud-hearts')!,
     tempPill: document.getElementById('hud-temp')!,
+    objectivePill: document.getElementById('hud-objective')!,
     buffsRow: document.getElementById('hud-buffs')!,
     biomeBanner: document.getElementById('biome-banner')!,
     toastBanner: document.getElementById('toast-banner')!,
@@ -44,8 +50,11 @@ export function queryWildsHud(): WildsHudElements {
     staminaOverlay: document.getElementById('stamina-wheel-wrap')!,
     staminaCircle: document.getElementById('stamina-fg-circle') as unknown as SVGCircleElement,
     staminaBonusCircle: document.getElementById('stamina-bonus-circle') as unknown as SVGCircleElement,
+    lockOnReticle: document.getElementById('lockon-reticle')!,
+    lockOnLabel: document.getElementById('lockon-label')!,
     popupLayer: document.getElementById('world-popup-layer')!,
     enemyBarsLayer: document.getElementById('enemy-bar-layer')!,
+    btnLockOn: document.getElementById('qbtn-lockon') as HTMLButtonElement,
     btnUltrahand: document.getElementById('qbtn-ultrahand') as HTMLButtonElement,
     btnPower: document.getElementById('qbtn-power') as HTMLButtonElement,
   };
@@ -53,6 +62,7 @@ export function queryWildsHud(): WildsHudElements {
 
 let lastHeartsSig = '';
 let lastBuffsSig = '';
+let lastObjectiveText = '';
 
 export function syncWildsHud(
   hud: WildsHudElements,
@@ -78,10 +88,16 @@ export function syncWildsHud(
     hud.heartsRow.innerHTML = html;
   }
 
-  // 2. Temperature Gauge
+  // 2. Temperature Gauge & Progressive Objective Hint
   const coldDanger = state.effectiveTempC <= -4;
   hud.tempPill.textContent = `${coldDanger ? '🥶' : state.effectiveTempC >= 20 ? '☀️' : '🌡️'} ${state.effectiveTempC}°C`;
   hud.tempPill.className = `hud-temp-pill${coldDanger ? ' temp-cold-danger' : ''}`;
+
+  const objHint = getNextObjectiveHint(state);
+  if (objHint !== lastObjectiveText) {
+    lastObjectiveText = objHint;
+    hud.objectivePill.textContent = objHint;
+  }
 
   // 3. Buffs
   const bSig = `${Math.ceil(state.buffs.coldResist / 5)}|${Math.ceil(state.buffs.attackUp / 5)}|${Math.ceil(state.buffs.speedUp / 5)}`;
@@ -122,6 +138,7 @@ export function syncWildsHud(
   hud.batteryFill.style.width = `${batPct}%`;
   hud.batteryText.textContent = `🔋 ${batPct}%`;
 
+  hud.btnLockOn.classList.toggle('btn-active-glow', p.lockOnEnemyId !== null);
   hud.btnUltrahand.classList.toggle('btn-active-glow', state.ultrahand.active);
   const nearCraft = state.contraptions.some(
     (c) => Math.hypot(c.x - p.x, c.y - p.y, c.z - p.z) < 7.5
@@ -137,7 +154,7 @@ export function syncWildsHud(
     hud.promptPill.classList.add('hidden');
   }
 
-  // 7. Projected Stamina Wheel
+  // 7. Projected Stamina Wheel & Z-Targeting Lock-On Reticle
   if (projected.staminaScreen) {
     hud.staminaOverlay.classList.remove('hidden');
     hud.staminaOverlay.style.left = `${Math.round(projected.staminaScreen.x)}px`;
@@ -154,6 +171,15 @@ export function syncWildsHud(
     hud.staminaBonusCircle.style.opacity = p.bonusStamina > 0 ? '1' : '0';
   } else {
     hud.staminaOverlay.classList.add('hidden');
+  }
+
+  if (projected.lockOnScreen) {
+    hud.lockOnReticle.classList.remove('hidden');
+    hud.lockOnReticle.style.left = `${Math.round(projected.lockOnScreen.x)}px`;
+    hud.lockOnReticle.style.top = `${Math.round(projected.lockOnScreen.y)}px`;
+    hud.lockOnLabel.textContent = `🎯 ${projected.lockOnScreen.nameJa}`;
+  } else {
+    hud.lockOnReticle.classList.add('hidden');
   }
 
   // 8. Projected Popups & Enemy HP Bars
