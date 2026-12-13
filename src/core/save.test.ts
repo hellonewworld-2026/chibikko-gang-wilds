@@ -1,72 +1,50 @@
 import { describe, expect, it } from 'vitest';
-import { cookIngredients } from '../sim/cooking';
-import { fuseMaterialOntoEquipped } from '../sim/fuse';
-import { spawnBlueprintAtPlayer } from '../sim/ultrahand';
-import { createWildsWorldState } from '../sim/world';
-import { clearWildsSave, hydrateWildsState, readWildsSave, sanitizeWildsSave, serializeWildsState, writeWildsSave } from './save';
+import { hydrateWildsState, serializeWildsState } from './save';
+import {
+  createWildsWorldState,
+  placeBuilding,
+  recruitCrewMember,
+  tryTameNearbyAnimal,
+} from '../sim/world';
+import { SPAWN_X, SPAWN_Y } from '../sim/worldGen';
 
-describe('Wilds Save Serialization & Sanitization', () => {
-  it('round-trips player transforms, fused weapons, cooked dishes, blueprints, and contraptions cleanly', () => {
-    const state = createWildsWorldState();
-    state.player.x = 42.5;
-    state.player.y = 26;
-    state.player.z = -18;
-    state.shrines[0].completed = true;
-    state.outposts[0].cleared = true;
-    fuseMaterialOntoEquipped(state, 'ice_crystal');
-    cookIngredients(state, ['spicy_pepper', 'apple']);
-    spawnBlueprintAtPlayer(state, 'hover_flyer');
+describe('2.5D Wilds Save / Load Persistence', () => {
+  it('round-trips player vitals, bag, placed buildings, crew, tamed animals, and rank cleanly', () => {
+    const src = createWildsWorldState();
+    src.dayNumber = 5;
+    src.settlementRank = 3;
+    src.bag.wood = 42;
+    src.bag.coins = 88;
+    src.bag.meal = 6;
+    src.bag.berries = 12;
+    src.bag.stone = 25;
+    src.player.toolTier = 'wood_spear';
+    src.player.hasFurCoat = true;
 
-    const saved = serializeWildsState(state);
-    const parsed = sanitizeWildsSave(JSON.parse(JSON.stringify(saved)));
-    expect(parsed).not.toBeNull();
+    placeBuilding(src, 'campfire', SPAWN_X, SPAWN_Y - 70);
+    placeBuilding(src, 'farm_plot', SPAWN_X + 100, SPAWN_Y - 70);
+    recruitCrewMember(src, 'pochi');
 
-    const restored = createWildsWorldState();
-    hydrateWildsState(restored, parsed!);
-    expect(restored.player.x).toBeCloseTo(42.5, 2);
-    expect(restored.player.y).toBeCloseTo(26, 2);
-    expect(restored.shrines[0].completed).toBe(true);
-    expect(restored.outposts[0].cleared).toBe(true);
-    expect(restored.player.weapons[0].fuseId).toBe('ice_crystal');
-    expect(restored.dishes.length).toBe(1);
-    expect(restored.contraptions.length).toBe(2);
-  });
+    const rabbit = src.animals.find((a) => a.species === 'rabbit')!;
+    src.player.x = rabbit.x - 20;
+    src.player.y = rabbit.y;
+    tryTameNearbyAnimal(src);
+    tryTameNearbyAnimal(src);
 
-  it('rejects invalid payloads and clamps out-of-range coordinates safely', () => {
-    expect(sanitizeWildsSave(null)).toBeNull();
-    expect(sanitizeWildsSave('bad')).toBeNull();
-    expect(sanitizeWildsSave({ version: 99 })).toBeNull();
-    expect(sanitizeWildsSave({ version: 1 })).toBeNull();
+    const payload = serializeWildsState(src);
+    const dst = createWildsWorldState();
+    hydrateWildsState(dst, payload);
 
-    const clamped = sanitizeWildsSave({
-      version: 1,
-      player: { x: 99999, y: -999, z: -99999, hpQuarters: 999, weapons: [] },
-      materials: { apple: -5, fire_ruby: 5000 },
-    });
-    expect(clamped).not.toBeNull();
-    expect(clamped!.player.x).toBeLessThanOrEqual(205);
-    expect(clamped!.player.y).toBeGreaterThanOrEqual(-5);
-    expect(clamped!.player.hpQuarters).toBeLessThanOrEqual(20);
-    expect(clamped!.materials.apple).toBe(0);
-    expect(clamped!.materials.fire_ruby).toBe(999);
-    expect(clamped!.player.weapons.length).toBe(1);
-  });
-
-  it('reads, writes, and clears storage cleanly using a mock Storage', () => {
-    const store = new Map<string, string>();
-    const mockStorage = {
-      getItem: (k: string) => store.get(k) ?? null,
-      setItem: (k: string, v: string) => { store.set(k, v); },
-      removeItem: (k: string) => { store.delete(k); },
-      clear: () => store.clear(),
-      key: () => null,
-      length: 0,
-    } as unknown as Storage;
-
-    const state = createWildsWorldState();
-    expect(writeWildsSave(serializeWildsState(state), mockStorage)).toBe(true);
-    expect(readWildsSave(mockStorage)).not.toBeNull();
-    clearWildsSave(mockStorage);
-    expect(readWildsSave(mockStorage)).toBeNull();
+    expect(dst.dayNumber).toBe(5);
+    expect(dst.settlementRank).toBe(3);
+    expect(dst.bag.coins).toBe(88);
+    expect(dst.player.toolTier).toBe('wood_spear');
+    expect(dst.player.hasFurCoat).toBe(true);
+    expect(dst.buildings.length).toBe(2);
+    expect(dst.crew.length).toBe(1);
+    expect(dst.crew[0].templateId).toBe('pochi');
+    const restoredRabbit = dst.animals.find((a) => a.id === rabbit.id)!;
+    expect(restoredRabbit.mode).not.toBe('wild');
+    expect(restoredRabbit.tameProgress).toBe(100);
   });
 });

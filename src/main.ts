@@ -1,11 +1,15 @@
 import './styles.css';
+import { createSpriteAssetManager, ESSENTIAL_WILDS_SPRITE_IDS } from './core/assets';
 import { WildsAudio } from './core/audio';
 import { WildsInputController } from './core/input';
 import { hydrateWildsState, readWildsSave, serializeWildsState, writeWildsSave } from './core/save';
-import { WorldRenderer } from './render/worldRenderer';
-import { quickFuseBestAvailable, cycleEquippedWeapon } from './sim/fuse';
-import { toggleOrGrabUltrahand } from './sim/ultrahand';
-import { createWildsWorldState, stepWildsWorld, toggleLockOn, type WildsSimCallbacks } from './sim/world';
+import { WorldRenderer25D } from './render/worldRenderer';
+import type { WildsSimCallbacks, WildsWorldState } from './sim/types';
+import {
+  createWildsWorldState,
+  placeBuilding,
+  stepWildsWorld,
+} from './sim/world';
 import { queryWildsHud, syncWildsHud } from './ui/hud';
 import { WildsModals } from './ui/modals';
 
@@ -17,83 +21,65 @@ const btnNewGame = document.getElementById('btn-new-game') as HTMLButtonElement;
 const btnAudio = document.getElementById('btn-toggle-audio') as HTMLButtonElement;
 
 let state = createWildsWorldState();
-const savedExisting = readWildsSave();
-if (savedExisting) {
+if (readWildsSave()) {
   btnContinue.classList.remove('hidden');
 }
 
+const assets = createSpriteAssetManager();
+void assets.waitForSprites(ESSENTIAL_WILDS_SPRITE_IDS, 4500);
+
 const audio = new WildsAudio();
-const renderer = new WorldRenderer(canvas);
+const renderer = new WorldRenderer25D(canvas, assets);
 const hud = queryWildsHud();
 
 const simCallbacks: WildsSimCallbacks = {
-  onSfx: (id) => audio.playSfx(id),
-  onOpenCookPot: () => modals.openBag('cook'),
+  onSfx: (kind) => audio.playSfx(kind),
   onSave: (s) => writeWildsSave(serializeWildsState(s)),
-  onVictory: () => modals.showVictory(),
 };
 
 const modals = new WildsModals(() => state, simCallbacks);
 
 const input = new WildsInputController(
   canvas,
-  () => state.phase !== 'playing' || modals.isAnyOpen(),
+  () => state.phase !== 'playing' || modals.isOpen(),
   {
-    onCycleWeapon: () => {
-      cycleEquippedWeapon(state);
-      audio.playSfx('pickup');
-    },
-    onQuickFuse: () => {
-      const res = quickFuseBestAvailable(state);
-      audio.playSfx(res.ok ? 'fuse' : 'hurt');
-      if (!res.ok && res.reason) {
-        state.toastText = res.reason;
-        state.toastTimer = 2.0;
+    onToggleBuild: () => modals.toggle('build'),
+    onToggleCraft: () => modals.toggle('craft'),
+    onToggleCrew: () => modals.toggle('crew'),
+    onCancelPlacement: () => {
+      if (modals.isOpen()) {
+        modals.close();
+      } else if (state.placingBuilding) {
+        state.placingBuilding = null;
       }
     },
-    onUltrahandToggle: () => {
-      toggleOrGrabUltrahand(state, input.cameraYaw);
-      audio.playSfx('glue');
+    onCanvasTapWorld: (sx, sy) => {
+      audio.unlock();
+      if (state.placingBuilding) {
+        const wpt = renderer.screenToWorld(sx, sy);
+        placeBuilding(state, state.placingBuilding, wpt.x, wpt.y, simCallbacks);
+        return;
+      }
+      input.triggerAction();
     },
-    onToggleBag: () => modals.toggleBag('cook'),
   }
 );
 
-// Canvas quick attack tap (distinct from camera drag)
-let downX = 0;
-let downY = 0;
-canvas.addEventListener('pointerdown', (e) => {
-  if (e.button === 0) {
-    downX = e.clientX;
-    downY = e.clientY;
-  }
-});
-canvas.addEventListener('pointerup', (e) => {
-  if (state.phase === 'playing' && !modals.isAnyOpen() && e.button === 0) {
-    if (Math.hypot(e.clientX - downX, e.clientY - downY) < 6) {
-      input.triggerAttack();
-    }
-  }
-});
+// Dock & Utility Buttons
+document.getElementById('btn-open-build')?.addEventListener('click', () => modals.toggle('build'));
+document.getElementById('btn-open-craft')?.addEventListener('click', () => modals.toggle('craft'));
+document.getElementById('btn-open-crew')?.addEventListener('click', () => modals.toggle('crew'));
+document.getElementById('btn-quick-tame')?.addEventListener('click', () => input.triggerTame());
+document.getElementById('btn-quick-eat')?.addEventListener('click', () => input.triggerEat());
 
-// HUD & Quick Button Wiring
-document.getElementById('btn-open-bag')?.addEventListener('click', () => modals.openBag('cook'));
-document.getElementById('btn-open-bp')?.addEventListener('click', () => modals.openBag('blueprints'));
-document.getElementById('qbtn-lockon')?.addEventListener('click', () => {
-  toggleLockOn(state, input.cameraYaw);
-  audio.playSfx('pickup');
+document.getElementById('btn-place-here')?.addEventListener('click', () => {
+  if (!state.placingBuilding) return;
+  const px = state.player.x + Math.cos(state.player.moveAngle) * 86;
+  const py = state.player.y + Math.sin(state.player.moveAngle) * 72;
+  placeBuilding(state, state.placingBuilding, px, py, simCallbacks);
 });
-document.getElementById('qbtn-ultrahand')?.addEventListener('click', () => {
-  toggleOrGrabUltrahand(state, input.cameraYaw);
-  audio.playSfx('glue');
-});
-document.getElementById('qbtn-fuse')?.addEventListener('click', () => {
-  const res = quickFuseBestAvailable(state);
-  audio.playSfx(res.ok ? 'fuse' : 'hurt');
-});
-document.getElementById('qbtn-power')?.addEventListener('click', () => {
-  window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyF' }));
-  window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyF' }));
+document.getElementById('btn-cancel-place')?.addEventListener('click', () => {
+  state.placingBuilding = null;
 });
 
 btnAudio.addEventListener('click', () => {
@@ -105,6 +91,8 @@ btnAudio.addEventListener('click', () => {
 document.getElementById('btn-to-title')?.addEventListener('click', () => {
   writeWildsSave(serializeWildsState(state));
   state.phase = 'title';
+  state.placingBuilding = null;
+  modals.close();
   elHud.classList.add('hidden');
   elTitleOverlay.classList.remove('hidden');
   btnContinue.classList.remove('hidden');
@@ -117,14 +105,9 @@ function enterWorld(loadSaved: boolean): void {
     if (s) hydrateWildsState(state, s);
   }
   state.phase = 'playing';
-  input.cameraYaw = 0;
-  input.cameraPitch = 0.24;
   audio.unlock();
-  audio.startAmbient();
   elTitleOverlay.classList.add('hidden');
   elHud.classList.remove('hidden');
-  state.biomeBannerText = '始まりの見晴らし台';
-  state.biomeBannerTimer = 3.2;
 }
 
 btnContinue.addEventListener('click', () => enterWorld(true));
@@ -144,49 +127,25 @@ function tick(now: number): void {
   lastTime = now;
 
   const frameInput = input.consumeFrameInput();
-  if (modals.isAnyOpen()) {
+  if (modals.isOpen()) {
     frameInput.moveX = 0;
-    frameInput.moveZ = 0;
-    frameInput.attackPressed = false;
-    frameInput.jumpPressed = false;
-    frameInput.lockOnTogglePressed = false;
+    frameInput.moveY = 0;
+    frameInput.actionPressed = false;
+    frameInput.actionHeld = false;
+    frameInput.interactPressed = false;
+    frameInput.tamePressed = false;
   }
 
   stepWildsWorld(state, frameInput, rawDt, simCallbacks);
-  audio.setBiome(state.currentBiome);
 
-  // Smooth Zelda Z-targeting & gentle movement camera auto-follow
-  if (state.phase === 'playing' && !modals.isAnyOpen()) {
-    let lockedYaw: number | null = null;
-    if (state.player.lockOnEnemyId) {
-      const target = state.enemies.find(
-        (e) => e.id === state.player.lockOnEnemyId && e.state !== 'dead'
-      );
-      if (target) {
-        lockedYaw = Math.atan2(-(target.x - state.player.x), -(target.z - state.player.z));
-      }
-    }
-    input.applyCameraAutoFollow(
-      state.player.yaw,
-      frameInput.moveX,
-      frameInput.moveZ,
-      lockedYaw,
-      rawDt
-    );
-    frameInput.cameraYaw = input.cameraYaw;
-  }
+  renderer.render(state, {
+    x: input.pointerScreenX,
+    y: input.pointerScreenY,
+    hasPointer: input.hasPointer,
+  });
 
-  const projected = renderer.syncAndRender(
-    state,
-    frameInput,
-    window.innerWidth,
-    window.innerHeight
-  );
-
-  if (state.phase === 'playing' || state.phase === 'victory') {
-    elHud.dataset.mode = state.player.mode;
-    elHud.dataset.lockon = state.player.lockOnEnemyId ?? '';
-    syncWildsHud(hud, state, projected, frameInput.cameraYaw);
+  if (state.phase === 'playing') {
+    syncWildsHud(hud, state);
   }
 
   saveAccum += rawDt;
@@ -199,3 +158,17 @@ function tick(now: number): void {
 }
 
 requestAnimationFrame(tick);
+
+// Expose clean QA hook on window only for automated visual scenarios (read/setup helpers)
+declare global {
+  interface Window {
+    __wilds25d?: {
+      getState: () => WildsWorldState;
+      assetsLoaded: () => number;
+    };
+  }
+}
+window.__wilds25d = {
+  getState: () => state,
+  assetsLoaded: () => assets.getLoadedCount(),
+};
