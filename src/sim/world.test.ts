@@ -1,227 +1,207 @@
 import { describe, expect, it } from 'vitest';
 import type { WildsInput } from './types';
 import {
+  craftRecipe,
   createWildsWorldState,
-  getNextObjectiveHint,
-  interactContext,
-  performBowShot,
-  performDodge,
-  performPlayerAttack,
+  eatQuickFood,
+  getNextGoalHint,
+  getTamedAnimals,
+  interactNearby,
+  performPlayerAction,
+  placeBuilding,
+  recruitCrewMember,
+  setCrewJob,
   stepWildsWorld,
-  toggleLockOn,
+  toggleAnimalMode,
+  tryTameNearbyAnimal,
+  upgradeSettlementRank,
 } from './world';
-import { SKY_ISLANDS, SKY_UPDRAFTS, getTerrainHeight } from '../world/terrain';
+import { POND_CENTER_X, POND_CENTER_Y, POND_RY, SPAWN_X, SPAWN_Y } from './worldGen';
 
 function idleInput(over: Partial<WildsInput> = {}): WildsInput {
   return {
     moveX: 0,
-    moveZ: 0,
-    cameraYaw: 0,
-    cameraPitch: 0.25,
+    moveY: 0,
     sprint: false,
-    jumpPressed: false,
-    attackPressed: false,
-    dodgePressed: false,
+    actionHeld: false,
+    actionPressed: false,
     interactPressed: false,
-    ultrahandTogglePressed: false,
-    powerTogglePressed: false,
-    rotatePartPressed: false,
-    bowHeld: false,
-    bowReleasePressed: false,
-    gliderTogglePressed: false,
-    lockOnTogglePressed: false,
-    scrollDelta: 0,
+    tamePressed: false,
+    eatPressed: false,
     ...over,
   };
 }
 
-describe('3D World Simulation Mechanics', () => {
-  it('supports jump, midair paraglider toggle, and thermal updraft soaring', () => {
+describe('2.5D ARK Survival x Cozy Life x Town-Building Simulation', () => {
+  it('starts truly from nothing with empty bag and zero buildings, and gathers branches & berries cleanly', () => {
     const state = createWildsWorldState();
     state.phase = 'playing';
+    expect(state.buildings.length).toBe(0);
+    expect(state.bag.wood).toBe(0);
+    expect(state.bag.stone).toBe(0);
+    expect(getNextGoalHint(state)).toContain('焚き火');
 
-    const up = SKY_UPDRAFTS[0];
-    state.player.x = up.x;
-    state.player.z = up.z;
-    state.player.y = getTerrainHeight(up.x, up.z);
+    const branch = state.nodes.find((n) => n.kind === 'branch' && !n.depleted)!;
+    state.player.x = branch.x - 30;
+    state.player.y = branch.y;
+    for (let i = 0; i < 4; i++) {
+      state.player.actionCooldown = 0;
+      performPlayerAction(state);
+    }
+    expect(branch.depleted).toBe(true);
+    expect(state.bag.wood).toBeGreaterThanOrEqual(2);
+  });
 
-    stepWildsWorld(state, idleInput({ jumpPressed: true }), 0.03);
-    expect(state.player.mode).toBe('air');
+  it('restores thirst by drinking at the spring pond and restores hunger/HP with cooked meals', () => {
+    const state = createWildsWorldState();
+    state.phase = 'playing';
+    state.player.thirst = 40;
+    state.player.x = POND_CENTER_X;
+    state.player.y = POND_CENTER_Y - POND_RY - 20;
 
-    stepWildsWorld(state, idleInput({ gliderTogglePressed: true }), 0.03);
-    expect(state.player.mode).toBe('gliding');
+    expect(interactNearby(state)).toBe(true);
+    expect(state.player.thirst).toBe(100);
 
-    const yBefore = state.player.y;
-    for (let i = 0; i < 25; i++) {
+    state.player.hunger = 30;
+    state.player.hp = 60;
+    state.bag.meal = 1;
+    expect(eatQuickFood(state)).toBe(true);
+    expect(state.player.hunger).toBeGreaterThan(70);
+    expect(state.player.hp).toBeGreaterThan(80);
+    expect(state.bag.meal).toBe(0);
+  });
+
+  it('supports ARK-style wildlife taming with berries/kibble, mode switching, and ranch production', () => {
+    const state = createWildsWorldState();
+    state.phase = 'playing';
+    state.bag.berries = 10;
+    state.bag.wood = 20;
+    state.bag.stone = 10;
+    placeBuilding(state, 'ranch_pen', SPAWN_X + 120, SPAWN_Y);
+
+    const rabbit = state.animals.find((a) => a.species === 'rabbit')!;
+    state.player.x = rabbit.x - 40;
+    state.player.y = rabbit.y;
+
+    expect(tryTameNearbyAnimal(state)).toBe(true);
+    expect(rabbit.tameProgress).toBeGreaterThanOrEqual(50);
+    expect(tryTameNearbyAnimal(state)).toBe(true);
+    expect(rabbit.mode).toBe('ranch');
+    expect(getTamedAnimals(state).length).toBe(1);
+
+    // Toggle Ranch <-> Follow Companion mode
+    expect(toggleAnimalMode(state, rabbit.id)).toBe(true);
+    expect(rabbit.mode).toBe('follow');
+    expect(toggleAnimalMode(state, rabbit.id)).toBe(true);
+    expect(rabbit.mode).toBe('ranch');
+
+    // Ranch animal produces resources over time
+    const berriesBefore = state.bag.berries;
+    rabbit.produceTimer = 0.02;
+    stepWildsWorld(state, idleInput(), 0.04);
+    expect(state.bag.berries).toBeGreaterThan(berriesBefore);
+  });
+
+  it('supports farming: place farm plot, water for 2x growth, and harvest wheat + veggies', () => {
+    const state = createWildsWorldState();
+    state.phase = 'playing';
+    state.bag.wood = 10;
+    state.bag.berries = 5;
+
+    const placed = placeBuilding(state, 'farm_plot', SPAWN_X - 80, SPAWN_Y + 40);
+    expect(placed.ok).toBe(true);
+    const farm = placed.building!;
+
+    state.player.x = farm.x;
+    state.player.y = farm.y + 30;
+    expect(interactNearby(state)).toBe(true);
+    expect(farm.wateredTimer).toBeGreaterThan(20);
+
+    // Simulate growth to ripe
+    farm.growth = 1;
+    expect(interactNearby(state)).toBe(true);
+    expect(state.bag.wheat).toBe(3);
+    expect(state.bag.veggie).toBe(2);
+    expect(state.stats.cropsHarvested).toBe(1);
+    expect(farm.growth).toBeLessThan(0.2);
+  });
+
+  it('crafts tools & meals at campfire/workshop, recruits working crew, and upgrades Boss Hall Rank 1 -> 2', () => {
+    const state = createWildsWorldState();
+    state.phase = 'playing';
+    state.bag.wood = 60;
+    state.bag.stone = 40;
+    state.bag.raw_meat = 4;
+    state.bag.berries = 10;
+
+    // Build campfire, straw hut, and boss hall
+    expect(placeBuilding(state, 'campfire', SPAWN_X, SPAWN_Y - 70).ok).toBe(true);
+    expect(placeBuilding(state, 'straw_hut', SPAWN_X + 110, SPAWN_Y - 70).ok).toBe(true);
+    expect(placeBuilding(state, 'boss_hall', SPAWN_X - 130, SPAWN_Y - 90).ok).toBe(true);
+
+    // Craft stone tools & roast meals
+    expect(craftRecipe(state, 'craft_stone_tools').ok).toBe(true);
+    expect(state.player.toolTier).toBe('stone_tools');
+    expect(craftRecipe(state, 'craft_roast_meal').ok).toBe(true);
+    expect(craftRecipe(state, 'craft_roast_meal').ok).toBe(true);
+    expect(state.bag.meal).toBe(4);
+
+    // Recruit Pochi & assign to farmer
+    expect(recruitCrewMember(state, 'pochi').ok).toBe(true);
+    expect(state.crew.length).toBe(1);
+    expect(setCrewJob(state, state.crew[0].id, 'farmer')).toBe(true);
+    expect(state.crew[0].job).toBe('farmer');
+
+    // Upgrade Settlement Rank 1 -> 2!
+    const up = upgradeSettlementRank(state);
+    expect(up.ok).toBe(true);
+    expect(state.settlementRank).toBe(2);
+  });
+
+  it('prevents building on water or overlapping another structure', () => {
+    const state = createWildsWorldState();
+    state.bag.wood = 40;
+    state.bag.stone = 20;
+
+    expect(placeBuilding(state, 'campfire', POND_CENTER_X, POND_CENTER_Y).ok).toBe(false);
+    expect(placeBuilding(state, 'campfire', SPAWN_X, SPAWN_Y).ok).toBe(true);
+    expect(placeBuilding(state, 'straw_hut', SPAWN_X + 10, SPAWN_Y).ok).toBe(false);
+  });
+
+  it('watchtower fires arrows at nearby night raiders and awards gang coins on defeat', () => {
+    const state = createWildsWorldState();
+    state.phase = 'playing';
+    state.settlementRank = 2;
+    state.bag.wood = 20;
+    state.bag.stone = 20;
+
+    const tw = placeBuilding(state, 'watch_tower', SPAWN_X, SPAWN_Y - 80).building!;
+    tw.workTimer = 0;
+
+    state.enemies.push({
+      id: 'raider_test',
+      kind: 'punk',
+      nameJa: '夜襲チンピラ',
+      spriteBase: 'enemy_punk_boy',
+      x: SPAWN_X + 90,
+      y: SPAWN_Y - 80,
+      hp: 15,
+      maxHp: 44,
+      damage: 7,
+      speed: 90,
+      attackCooldown: 1,
+      moveAngle: Math.PI,
+      facingVisual: -1,
+      walkPhase: 0,
+      swingAnim: 0,
+      hitFlash: 0,
+      alive: true,
+    });
+
+    for (let i = 0; i < 15; i++) {
       stepWildsWorld(state, idleInput(), 0.04);
     }
-    expect(state.player.y).toBeGreaterThan(yBefore + 3);
-  });
-
-  it('activates Flurry Rush on dodge during enemy windup and defeats Sky Boss to trigger Victory', () => {
-    const state = createWildsWorldState();
-    state.phase = 'playing';
-    const boss = state.enemies.find((e) => e.kind === 'sky_boss')!;
-
-    state.player.x = boss.x;
-    state.player.y = boss.y;
-    state.player.z = boss.z + 2.2;
-    boss.state = 'windup';
-    boss.windupTimer = 0.28;
-
-    performDodge(state, 1, 0);
-    expect(state.player.flurryRushTimer).toBeGreaterThan(1.0);
-    expect(state.timeScale).toBeCloseTo(0.35, 2);
-
-    // Strike boss until defeated
-    boss.hp = 10;
-    state.player.invulnTimer = 0;
-    state.player.attackAnimTimer = 0;
-    state.player.yaw = 0; // face -Z toward boss
-    performPlayerAttack(state);
-    expect(boss.state).toBe('dead');
-    expect(state.stats.bossDefeated).toBe(true);
-    expect(state.phase).toBe('victory');
-  });
-
-  it('expands Max Hearts when activating a Sky Shrine and fires arrows cleanly', () => {
-    const state = createWildsWorldState();
-    state.phase = 'playing';
-    const shrine = state.shrines[0];
-    state.player.x = shrine.x;
-    state.player.y = shrine.y;
-    state.player.z = shrine.z + 1.2;
-
-    const maxBefore = state.player.maxHpQuarters;
-    expect(interactContext(state)).toBe(true);
-    expect(shrine.completed).toBe(true);
-    expect(state.player.maxHpQuarters).toBe(maxBefore + 4);
-
-    const arrowsBefore = state.player.arrows;
-    expect(performBowShot(state, 0, 0)).toBe(true);
-    expect(state.player.arrows).toBe(arrowsBefore - 1);
-    expect(state.arrows.length).toBe(1);
-  });
-
-  it('handles outpost chest lock vs unlock when clearing outpost enemies', () => {
-    const state = createWildsWorldState();
-    state.phase = 'playing';
-    const chest = state.chests[0];
-    state.player.x = chest.x;
-    state.player.y = chest.y;
-    state.player.z = chest.z;
-
-    expect(interactContext(state)).toBe(false);
-    expect(chest.opened).toBe(false);
-
-    // Defeat outpost enemies
-    for (const e of state.enemies) {
-      if (e.outpostId === chest.outpostId) {
-        e.hp = 1;
-        state.player.x = e.x;
-        state.player.y = e.y;
-        state.player.z = e.z + 1.1;
-        state.player.yaw = 0;
-        state.player.attackAnimTimer = 0;
-        performPlayerAttack(state);
-      }
-    }
-    expect(state.outposts.find((o) => o.id === chest.outpostId)?.cleared).toBe(true);
-
-    state.player.x = chest.x;
-    state.player.y = chest.y;
-    state.player.z = chest.z;
-    const wpCount = state.player.weapons.length;
-    expect(interactContext(state)).toBe(true);
-    expect(chest.opened).toBe(true);
-    expect(state.player.weapons.length).toBe(wpCount + 1);
-  });
-
-  it('auto-collects nearby pickups and lights extinguished campfires with wood + flint', () => {
-    const state = createWildsWorldState();
-    state.phase = 'playing';
-    const darkFire = state.campfires.find((cf) => !cf.lit)!;
-    state.player.x = darkFire.x;
-    state.player.y = darkFire.y;
-    state.player.z = darkFire.z + 1.0;
-    const woodBefore = state.materials.wood;
-    const flintBefore = state.materials.flint;
-    expect(interactContext(state)).toBe(true);
-    expect(darkFire.lit).toBe(true);
-    expect(state.materials.wood).toBe(woodBefore - 1);
-    expect(state.materials.flint).toBe(flintBefore - 1);
-  });
-
-  it('transitions cleanly onto Sky Citadel arena floor when flying at high altitude', () => {
-    const state = createWildsWorldState();
-    state.phase = 'playing';
-    const citadel = SKY_ISLANDS.find((i) => i.isBossArena)!;
-    state.player.x = citadel.x;
-    state.player.z = citadel.z;
-    state.player.y = citadel.y + 0.2;
-    for (let i = 0; i < 6; i++) stepWildsWorld(state, idleInput(), 0.04);
-    expect(state.currentBiome).toBe('sky');
-    expect(state.player.y).toBeCloseTo(citadel.y, 1);
-  });
-
-  it('supports Z-targeting toggleLockOn to acquire and release nearest enemy', () => {
-    const state = createWildsWorldState();
-    state.phase = 'playing';
-    const target = state.enemies.find((e) => e.kind !== 'sky_boss')!;
-    state.player.x = target.x;
-    state.player.y = target.y;
-    state.player.z = target.z + 6;
-
-    const locked = toggleLockOn(state, 0);
-    expect(locked?.id).toBe(target.id);
-    expect(state.player.lockOnEnemyId).toBe(target.id);
-
-    // Calling again releases lock-on
-    expect(toggleLockOn(state, 0)).toBeNull();
-    expect(state.player.lockOnEnemyId).toBeNull();
-  });
-
-  it('grants coyote-time jump shortly after becoming airborne and buffers pre-landing jump input', () => {
-    const state = createWildsWorldState();
-    state.phase = 'playing';
-    const floor = getTerrainHeight(0, 62);
-    state.player.x = 0;
-    state.player.z = 62;
-    state.player.y = floor + 0.6;
-    state.player.mode = 'air';
-    state.player.coyoteTimer = 0.12;
-    state.player.vy = -1;
-
-    stepWildsWorld(state, idleInput({ jumpPressed: true }), 0.02);
-    expect(state.player.vy).toBeGreaterThan(7.5);
-    expect(state.player.coyoteTimer).toBe(0);
-
-    // Jump input buffer: press jump slightly before landing, then hit ground next frame
-    state.player.y = floor + 0.08;
-    state.player.vy = -6;
-    state.player.coyoteTimer = 0;
-    state.player.jumpBufferTimer = 0.12;
-    stepWildsWorld(state, idleInput(), 0.02); // lands
-    expect(state.player.mode).toBe('ground');
-    stepWildsWorld(state, idleInput(), 0.02); // buffered jump fires immediately!
-    expect(state.player.mode).toBe('air');
-    expect(state.player.vy).toBeGreaterThan(7.5);
-  });
-
-  it('progresses adventure objective hints from cooking to fuse, shrines, boss, and victory', () => {
-    const state = createWildsWorldState();
-    expect(getNextObjectiveHint(state)).toContain('料理');
-
-    state.stats.dishesCooked = 1;
-    expect(getNextObjectiveHint(state)).toContain('合体');
-
-    state.player.weapons[0].fuseId = 'boulder';
-    expect(getNextObjectiveHint(state)).toContain('祠');
-
-    state.stats.shrinesCleared = state.shrines.length;
-    expect(getNextObjectiveHint(state)).toContain('空島の機神');
-
-    state.stats.bossDefeated = true;
-    expect(getNextObjectiveHint(state)).toContain('全制覇');
+    expect(state.stats.raidersDefeated).toBe(1);
+    expect(state.bag.coins).toBeGreaterThanOrEqual(8);
   });
 });

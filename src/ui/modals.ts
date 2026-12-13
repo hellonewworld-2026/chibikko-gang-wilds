@@ -1,351 +1,303 @@
-import { FUSE_ORDER, MATERIALS } from '../data/items';
-import { BLUEPRINT_ORDER, BLUEPRINTS } from '../data/recipes';
-import { consumeDish, cookIngredients, eatRawAppleFallback, isCookableFood, resolveCookedDish } from '../sim/cooking';
-import { cycleEquippedWeapon, fuseMaterialOntoEquipped, getEffectiveWeaponStats, getEquippedWeapon, unfuseEquippedWeapon } from '../sim/fuse';
-import type { BlueprintId, FuseMaterialId, MaterialId, WildsWorldState } from '../sim/types';
-import { spawnBlueprintAtPlayer } from '../sim/ultrahand';
-import type { WildsSimCallbacks } from '../sim/world';
-import { getTerrainHeight, SHRINE_DEFS } from '../world/terrain';
+import {
+  ANIMAL_DEFS,
+  BUILDING_DEFS,
+  BUILDING_ORDER,
+  CRAFT_RECIPES,
+  CREW_JOBS,
+  CREW_ROSTER,
+  SETTLEMENT_RANKS,
+  formatCostJa,
+  hasResources,
+  type BuildingKind,
+  type CrewJob,
+} from '../data/catalog';
+import type { WildsSimCallbacks, WildsWorldState } from '../sim/types';
+import {
+  craftRecipe,
+  getCrewCap,
+  getRanchCap,
+  getTamedAnimals,
+  recruitCrewMember,
+  setCrewJob,
+  toggleAnimalMode,
+  upgradeSettlementRank,
+} from '../sim/world';
 
-export type BagTab = 'cook' | 'weapons' | 'blueprints' | 'map';
+export type ModalTab = 'build' | 'craft' | 'crew' | 'town';
 
 export class WildsModals {
-  private readonly modalBag: HTMLElement;
-  private readonly modalBody: HTMLElement;
-  private readonly modalVictory: HTMLElement;
-  private readonly victorySummary: HTMLElement;
-  private currentTab: BagTab = 'cook';
-  private potIngredients: MaterialId[] = [];
-
+  private activeTab: ModalTab | null = null;
+  private readonly modalEl: HTMLElement;
+  private readonly titleEl: HTMLElement;
+  private readonly bodyEl: HTMLElement;
   private readonly getState: () => WildsWorldState;
   private readonly cb: WildsSimCallbacks;
 
-  constructor(
-    getState: () => WildsWorldState,
-    cb: WildsSimCallbacks
-  ) {
+  public constructor(getState: () => WildsWorldState, cb: WildsSimCallbacks) {
     this.getState = getState;
     this.cb = cb;
-    this.modalBag = document.getElementById('bag-modal')!;
-    this.modalBody = document.getElementById('bag-modal-body')!;
-    this.modalVictory = document.getElementById('victory-modal')!;
-    this.victorySummary = document.getElementById('victory-summary')!;
+    this.modalEl = document.getElementById('wilds-modal')!;
+    this.titleEl = document.getElementById('modal-title')!;
+    this.bodyEl = document.getElementById('modal-body')!;
 
-    document.getElementById('btn-close-bag')?.addEventListener('click', () => this.closeBag());
-    document.querySelectorAll<HTMLButtonElement>('[data-bag-tab]').forEach((btn) => {
+    document.getElementById('btn-close-modal')?.addEventListener('click', () => this.close());
+    this.modalEl.addEventListener('click', (e) => {
+      if (e.target === this.modalEl) this.close();
+    });
+    document.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        this.currentTab = btn.dataset.bagTab as BagTab;
-        this.renderBag();
+        const t = btn.dataset.tab as ModalTab;
+        if (t) this.open(t);
       });
     });
+  }
 
-    document.getElementById('btn-victory-continue')?.addEventListener('click', () => {
-      this.modalVictory.classList.add('hidden');
-      this.getState().phase = 'playing';
+  public isOpen(): boolean {
+    return this.activeTab !== null;
+  }
+
+  public open(tab: ModalTab): void {
+    this.activeTab = tab;
+    this.modalEl.classList.remove('hidden');
+    document.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((btn) => {
+      btn.classList.toggle('tab-active', btn.dataset.tab === tab);
     });
+    const titles: Record<ModalTab, string> = {
+      build: '🔨 街づくり・建築',
+      craft: '🍳 焚き火料理 ＆ 開拓道具クラフト',
+      crew: '👥 働く仲間 ＆ テイム動物牧場',
+      town: '👑 成り上がりランク ＆ 開拓記録',
+    };
+    this.titleEl.textContent = titles[tab];
+    this.render();
   }
 
-  public isAnyOpen(): boolean {
-    return !this.modalBag.classList.contains('hidden') || !this.modalVictory.classList.contains('hidden');
-  }
-
-  public openBag(tab: BagTab = 'cook'): void {
-    this.currentTab = tab;
-    this.modalBag.classList.remove('hidden');
-    this.renderBag();
-  }
-
-  public closeBag(): void {
-    this.modalBag.classList.add('hidden');
-  }
-
-  public toggleBag(defaultTab: BagTab = 'cook'): void {
-    if (this.modalBag.classList.contains('hidden')) {
-      this.openBag(defaultTab);
+  public toggle(tab: ModalTab): void {
+    if (this.activeTab === tab) {
+      this.close();
     } else {
-      this.closeBag();
+      this.open(tab);
     }
   }
 
-  public showVictory(): void {
-    const s = this.getState();
-    const mins = Math.floor(s.stats.elapsedSec / 60);
-    const secs = Math.floor(s.stats.elapsedSec % 60);
-    this.victorySummary.innerHTML = `
-      <div class="vstat">⏱️ クリア時間: <strong>${mins}分${secs}秒</strong></div>
-      <div class="vstat">⛩️ 祠踏破: <strong>${s.stats.shrinesCleared} / ${SHRINE_DEFS.length}</strong></div>
-      <div class="vstat">🏴 敵砦制圧: <strong>${s.stats.outpostsCleared} / ${s.outposts.length}</strong></div>
-      <div class="vstat">🚙 クラフト数: <strong>${s.stats.contraptionsBuilt}</strong></div>
-      <div class="vstat">🍲 料理数: <strong>${s.stats.dishesCooked}</strong></div>
-      <div class="vstat">⚡ ラッシュ発動: <strong>${s.stats.flurryRushes}回</strong></div>
-    `;
-    this.modalVictory.classList.remove('hidden');
+  public close(): void {
+    this.activeTab = null;
+    this.modalEl.classList.add('hidden');
   }
 
-  public renderBag(): void {
+  public render(): void {
+    if (!this.activeTab) return;
     const state = this.getState();
-    document.querySelectorAll<HTMLButtonElement>('[data-bag-tab]').forEach((btn) => {
-      btn.classList.toggle('tab-active', btn.dataset.bagTab === this.currentTab);
-    });
 
-    if (this.currentTab === 'cook') {
-      this.renderCookTab(state);
-    } else if (this.currentTab === 'weapons') {
-      this.renderWeaponsTab(state);
-    } else if (this.currentTab === 'blueprints') {
-      this.renderBlueprintsTab(state);
-    } else {
-      this.renderMapTab(state);
+    if (this.activeTab === 'build') {
+      const rows = BUILDING_ORDER.map((kind) => {
+        const def = BUILDING_DEFS[kind];
+        const count = state.buildings.filter((b) => b.kind === kind).length;
+        const locked = state.settlementRank < def.minRank;
+        const maxed = count >= def.maxCount;
+        const canAfford = hasResources(state.bag, def.cost);
+        const disabled = locked || maxed || !canAfford;
+        const btnLabel = locked
+          ? `Rank${def.minRank}解放`
+          : maxed
+          ? `上限(${count}/${def.maxCount})`
+          : '建てる';
+        return `
+          <div class="item-row">
+            <div class="item-info">
+              <span class="item-name">${def.icon} ${def.nameJa} <small>(${count}/${def.maxCount})</small></span>
+              <span class="item-desc">${def.descriptionJa}</span>
+              <span class="item-cost">必要: ${formatCostJa(def.cost)}</span>
+            </div>
+            <button class="primary-btn" data-place-kind="${kind}" ${disabled ? 'disabled' : ''}>${btnLabel}</button>
+          </div>
+        `;
+      }).join('');
+      this.bodyEl.innerHTML = `<div class="card-section">${rows}</div>`;
+      this.bodyEl.querySelectorAll<HTMLButtonElement>('[data-place-kind]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const kind = btn.dataset.placeKind as BuildingKind;
+          state.placingBuilding = kind;
+          this.close();
+        });
+      });
+      return;
     }
-  }
 
-  private renderCookTab(state: WildsWorldState): void {
-    const nearFire = state.campfires.some(
-      (cf) => cf.lit && Math.hypot(cf.x - state.player.x, cf.z - state.player.z) < 4.5 && Math.abs(cf.y - state.player.y) < 3.0
-    );
-    const preview = this.potIngredients.length > 0 ? resolveCookedDish(this.potIngredients) : null;
+    if (this.activeTab === 'craft') {
+      const hasCampfire = state.buildings.some(
+        (b) => b.kind === 'campfire' || b.kind === 'cooking_hearth'
+      );
+      const hasWorkshop = state.buildings.some((b) => b.kind === 'workshop');
+      const rows = CRAFT_RECIPES.map((rec) => {
+        const missingReq =
+          (rec.requiresBuilding === 'campfire' && !hasCampfire) ||
+          (rec.requiresBuilding === 'workshop' && !hasWorkshop);
+        const ownedCoat = rec.givesFurCoat && state.player.hasFurCoat;
+        const ownedTool = rec.toolTier && state.player.toolTier === rec.toolTier;
+        const canAfford = hasResources(state.bag, rec.cost);
+        const disabled = missingReq || ownedCoat || ownedTool || !canAfford;
+        const label = ownedCoat || ownedTool
+          ? '装備済'
+          : missingReq
+          ? `${BUILDING_DEFS[rec.requiresBuilding!].nameJa}必要`
+          : '作成';
+        return `
+          <div class="item-row">
+            <div class="item-info">
+              <span class="item-name">${rec.icon} ${rec.nameJa}</span>
+              <span class="item-desc">${rec.descriptionJa}</span>
+              <span class="item-cost">必要: ${formatCostJa(rec.cost)}</span>
+            </div>
+            <button class="primary-btn" data-craft-id="${rec.id}" ${disabled ? 'disabled' : ''}>${label}</button>
+          </div>
+        `;
+      }).join('');
+      this.bodyEl.innerHTML = `<div class="card-section">${rows}</div>`;
+      this.bodyEl.querySelectorAll<HTMLButtonElement>('[data-craft-id]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          craftRecipe(state, btn.dataset.craftId!, this.cb);
+          this.render();
+        });
+      });
+      return;
+    }
 
-    const foodIds = (Object.keys(MATERIALS) as MaterialId[]).filter((id) => isCookableFood(id));
-    const foodButtons = foodIds
-      .map((id) => {
-        const def = MATERIALS[id];
-        const count = state.materials[id] ?? 0;
-        const usedInPot = this.potIngredients.filter((x) => x === id).length;
-        const avail = Math.max(0, count - usedInPot);
-        return `<button class="bag-chip" data-add-ing="${id}" ${avail <= 0 || this.potIngredients.length >= 5 ? 'disabled' : ''}>
-          <span>${def.icon} ${def.nameJa}</span><strong>×${avail}</strong>
-        </button>`;
-      })
-      .join('');
+    if (this.activeTab === 'crew') {
+      const crewCap = getCrewCap(state);
+      const ranchCap = getRanchCap(state);
+      const tamed = getTamedAnimals(state);
 
-    const potSlots = [0, 1, 2, 3, 4]
-      .map((idx) => {
-        const id = this.potIngredients[idx];
-        return `<span class="pot-slot">${id ? MATERIALS[id].icon : '・'}</span>`;
-      })
-      .join('');
+      const activeCrewHtml =
+        state.crew.length === 0
+          ? `<div class="item-desc">まだ仲間がいません。焚き火で手料理（🍖）を作って勧誘しよう！</div>`
+          : state.crew
+              .map((m) => {
+                const jobs = (['lumberjack', 'miner', 'farmer', 'rancher', 'guard'] as CrewJob[])
+                  .map(
+                    (j) =>
+                      `<button class="job-pill${m.job === j ? ' active' : ''}" data-crew-id="${m.id}" data-job="${j}">${CREW_JOBS[j].icon}${CREW_JOBS[j].labelJa}</button>`
+                  )
+                  .join('');
+                return `
+                  <div class="item-row">
+                    <div class="item-info">
+                      <span class="item-name">${m.nameJa} <small>（${m.stateLabel}）</small></span>
+                      <div class="job-pills">${jobs}</div>
+                    </div>
+                  </div>
+                `;
+              })
+              .join('');
 
-    const dishCards =
-      state.dishes.length > 0
-        ? state.dishes
-            .map(
-              (d) => `<div class="bag-item-row">
-                <div><strong>${d.icon} ${d.nameJa}</strong> ×${d.count}<br><small>❤️+${(d.healQuarters / 4).toFixed(1)} ${d.buffKind ? `✨${d.buffKind}` : ''}</small></div>
-                <button class="action-pill-btn" data-eat-dish="${d.id}">食べる</button>
-              </div>`
-            )
-            .join('')
-        : '<p class="bag-empty">まだ料理がありません。焚き火の近くで食材を選んで調理しよう！</p>';
+      const recruitHtml = CREW_ROSTER.filter(
+        (tpl) => !state.crew.some((c) => c.templateId === tpl.id)
+      )
+        .slice(0, 5)
+        .map((tpl) => {
+          const canAfford =
+            state.bag.meal >= tpl.mealCost && state.bag.coins >= tpl.coinCost;
+          const full = state.crew.length >= crewCap;
+          const costStr = `🍖${tpl.mealCost}${tpl.coinCost > 0 ? ` 🪙${tpl.coinCost}` : ''}`;
+          return `
+            <div class="item-row">
+              <div class="item-info">
+                <span class="item-name">${tpl.nameJa}</span>
+                <span class="item-cost">勧誘コスト: ${costStr}</span>
+              </div>
+              <button class="primary-btn" data-recruit-id="${tpl.id}" ${!canAfford || full ? 'disabled' : ''}>${full ? '小屋必要' : '勧誘する'}</button>
+            </div>
+          `;
+        })
+        .join('');
 
-    this.modalBody.innerHTML = `
-      <div class="bag-section">
-        <div class="bag-sec-title">🍳 焚き火料理 ${nearFire ? '<span class="badge-ok">焚き火接続OK</span>' : '<span class="badge-warn">焚き火に近づくと調理可能</span>'}</div>
-        <div class="pot-bar">${potSlots}
-          ${preview ? `<span class="pot-preview">→ ${preview.icon} ${preview.nameJa}</span>` : ''}
+      const petsHtml =
+        tamed.length === 0
+          ? `<div class="item-desc">まだテイムした動物がいません。野生動物の近くで [T] / 🐾 を押して餌をあげよう！</div>`
+          : tamed
+              .map((a) => {
+                const def = ANIMAL_DEFS[a.species];
+                return `
+                  <div class="item-row">
+                    <div class="item-info">
+                      <span class="item-name">❤️ ${a.nameJa}</span>
+                      <span class="item-desc">${def.companionBonusJa}</span>
+                    </div>
+                    <button class="secondary-btn" data-toggle-pet="${a.id}">${a.mode === 'follow' ? '🏃 同行中 → 牧場へ' : '🏡 牧場中 → 同行へ'}</button>
+                  </div>
+                `;
+              })
+              .join('');
+
+      this.bodyEl.innerHTML = `
+        <div class="card-section">
+          <div class="sec-title"><span>👥 働く仲間（${state.crew.length}/${crewCap}人）</span></div>
+          ${activeCrewHtml}
         </div>
-        <div class="bag-chips">${foodButtons}</div>
-        <div class="bag-row-actions">
-          <button id="btn-do-cook" class="primary-sm-btn" ${!nearFire || this.potIngredients.length === 0 ? 'disabled' : ''}>🔥 鍋で調理する！</button>
-          <button id="btn-clear-pot" class="secondary-sm-btn">やり直し</button>
-          <button id="btn-eat-raw-apple" class="secondary-sm-btn" ${state.materials.apple <= 0 ? 'disabled' : ''}>🍎 生リンゴ齧る</button>
+        <div class="card-section">
+          <div class="sec-title"><span>🤝 仲間を勧誘</span></div>
+          ${recruitHtml || '<div class="item-desc">すべての仲間が加入済み！</div>'}
         </div>
-      </div>
-      <div class="bag-section">
-        <div class="bag-sec-title">🍱 所持中の携帯料理</div>
-        ${dishCards}
-      </div>
-    `;
+        <div class="card-section">
+          <div class="sec-title"><span>🐾 テイムした動物（${tamed.length}/${ranchCap}頭）</span></div>
+          ${petsHtml}
+        </div>
+      `;
 
-    this.modalBody.querySelectorAll<HTMLButtonElement>('[data-add-ing]').forEach((b) => {
-      b.addEventListener('click', () => {
-        const id = b.dataset.addIng as MaterialId;
-        if (this.potIngredients.length < 5) {
-          this.potIngredients.push(id);
-          this.renderBag();
+      this.bodyEl.querySelectorAll<HTMLButtonElement>('[data-job]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          setCrewJob(state, btn.dataset.crewId!, btn.dataset.job as CrewJob);
+          this.render();
+        });
+      });
+      this.bodyEl.querySelectorAll<HTMLButtonElement>('[data-recruit-id]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          recruitCrewMember(state, btn.dataset.recruitId!, this.cb);
+          this.render();
+        });
+      });
+      this.bodyEl.querySelectorAll<HTMLButtonElement>('[data-toggle-pet]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          toggleAnimalMode(state, btn.dataset.togglePet!);
+          this.render();
+        });
+      });
+      return;
+    }
+
+    // 'town' Rank-Up & Adventure Stats
+    const curr = SETTLEMENT_RANKS[Math.min(SETTLEMENT_RANKS.length - 1, state.settlementRank - 1)];
+    const next = SETTLEMENT_RANKS[state.settlementRank];
+    const hasHall = state.buildings.some((b) => b.kind === 'boss_hall');
+    const canUp = Boolean(next && hasHall && hasResources(state.bag, next.upgradeCost));
+    this.bodyEl.innerHTML = `
+      <div class="rank-hero-box">
+        <div style="font-size:16px;font-weight:900">👑 Rank ${curr.rank}：${curr.titleJa}</div>
+        ${
+          next
+            ? `<div class="item-desc" style="margin:6px 0">次の昇格：<strong>Rank ${next.rank}『${next.titleJa}』</strong>（親分＆本拠地が進化！）</div>
+               <div class="item-cost" style="margin-bottom:8px">必要: ${formatCostJa(next.upgradeCost)}</div>
+               <button class="primary-btn" id="btn-rank-up" ${canUp ? '' : 'disabled'}>${hasHall ? '👑 街を昇格させる！' : '先に『🏯親分の本拠地』を建てよう'}</button>`
+            : `<div class="item-desc" style="margin-top:6px">最高ランク達成！ちびっこギャング王国は永遠に不滅！</div>`
         }
-      });
-    });
-    document.getElementById('btn-clear-pot')?.addEventListener('click', () => {
-      this.potIngredients = [];
-      this.renderBag();
-    });
-    document.getElementById('btn-do-cook')?.addEventListener('click', () => {
-      const res = cookIngredients(state, this.potIngredients);
-      if (res.ok && res.dish) {
-        this.potIngredients = [];
-        state.toastText = `🍳 『${res.dish.nameJa}』が完成！`;
-        state.toastTimer = 2.6;
-        this.cb.onSfx?.('cook');
-        this.cb.onSave?.(state);
-        this.renderBag();
-      }
-    });
-    document.getElementById('btn-eat-raw-apple')?.addEventListener('click', () => {
-      if (eatRawAppleFallback(state)) {
-        this.cb.onSfx?.('pickup');
-        this.renderBag();
-      }
-    });
-    this.modalBody.querySelectorAll<HTMLButtonElement>('[data-eat-dish]').forEach((b) => {
-      b.addEventListener('click', () => {
-        if (consumeDish(state, b.dataset.eatDish!).ok) {
-          this.cb.onSfx?.('cook');
-          this.cb.onSave?.(state);
-          this.renderBag();
-        }
-      });
-    });
-  }
-
-  private renderWeaponsTab(state: WildsWorldState): void {
-    const eq = getEquippedWeapon(state);
-    const st = getEffectiveWeaponStats(eq);
-
-    const wList = state.player.weapons
-      .map((w, idx) => {
-        const ws = getEffectiveWeaponStats(w);
-        const active = idx === state.player.equippedWeaponIndex;
-        return `<div class="bag-item-row">
-          <div><strong>${active ? '✅ ' : ''}${ws.displayName}</strong><br><small>威力 ${ws.attack} / 耐久 ${w.durability}/${w.maxDurability}</small></div>
-          ${active ? '<span class="badge-ok">装備中</span>' : `<button class="action-pill-btn" data-equip-idx="${idx}">装備</button>`}
-        </div>`;
-      })
-      .join('');
-
-    const fuseOpts = FUSE_ORDER.map((id) => {
-      const m = MATERIALS[id];
-      const c = state.materials[id] ?? 0;
-      return `<button class="bag-chip" data-fuse-mat="${id}" ${c <= 0 ? 'disabled' : ''}>
-        <span>${m.icon} ${m.nameJa}</span><strong>×${c}</strong>
-      </button>`;
-    }).join('');
-
-    this.modalBody.innerHTML = `
-      <div class="bag-section">
-        <div class="bag-sec-title">⚒️ スクラビルド（装備武器「${st.displayName}」に合体）</div>
-        <div class="bag-chips">${fuseOpts}</div>
-        <div class="bag-row-actions">
-          <button id="btn-unfuse" class="secondary-sm-btn" ${!eq?.fuseId ? 'disabled' : ''}>合体解除</button>
-          <button id="btn-cycle-wpn" class="secondary-sm-btn">次の武器へ</button>
+      </div>
+      <div class="card-section">
+        <div class="sec-title"><span>📖 開拓サバイバル記録</span></div>
+        <div class="stats-grid">
+          <div>☀️ 生存日数: ${state.stats.daysSurvived}日</div>
+          <div>🏘️ 建築数: ${state.buildings.length}軒</div>
+          <div>🪵 伐採した木: ${state.stats.treesChopped}</div>
+          <div>🪨 採掘した岩: ${state.stats.stonesMined}</div>
+          <div>🌾 作物収穫: ${state.stats.cropsHarvested}回</div>
+          <div>🐾 テイム動物: ${state.stats.animalsTamed}頭</div>
+          <div>🍖 料理作成: ${state.stats.mealsCooked}品</div>
+          <div>⚔️ ならず者撃退: ${state.stats.raidersDefeated}人</div>
         </div>
       </div>
-      <div class="bag-section">
-        <div class="bag-sec-title">⚔️ 所持武器一覧</div>
-        ${wList}
-      </div>
     `;
-
-    this.modalBody.querySelectorAll<HTMLButtonElement>('[data-fuse-mat]').forEach((b) => {
-      b.addEventListener('click', () => {
-        const res = fuseMaterialOntoEquipped(state, b.dataset.fuseMat as FuseMaterialId);
-        if (res.ok) {
-          this.cb.onSfx?.('fuse');
-          this.cb.onSave?.(state);
-          this.renderBag();
-        }
-      });
-    });
-    document.getElementById('btn-unfuse')?.addEventListener('click', () => {
-      if (unfuseEquippedWeapon(state)) this.renderBag();
-    });
-    document.getElementById('btn-cycle-wpn')?.addEventListener('click', () => {
-      cycleEquippedWeapon(state);
-      this.renderBag();
-    });
-    this.modalBody.querySelectorAll<HTMLButtonElement>('[data-equip-idx]').forEach((b) => {
-      b.addEventListener('click', () => {
-        state.player.equippedWeaponIndex = Number(b.dataset.equipIdx);
-        this.renderBag();
-      });
-    });
-  }
-
-  private renderBlueprintsTab(state: WildsWorldState): void {
-    const cards = BLUEPRINT_ORDER.map((id) => {
-      const bp = BLUEPRINTS[id];
-      return `<div class="bag-item-row">
-        <div><strong>${bp.icon} ${bp.nameJa}</strong><br><small>${bp.description}</small></div>
-        <button class="primary-sm-btn" data-spawn-bp="${id}">召喚</button>
-      </div>`;
-    }).join('');
-
-    this.modalBody.innerHTML = `
-      <div class="bag-section">
-        <div class="bag-sec-title">📐 ブループリント自動組み立て（ウルトラハンド）</div>
-        <p class="bag-hint">召喚後は近くで <strong>Eキー / 搭乗ボタン</strong> で操縦、<strong>Fキー</strong> で動力ON/OFFができます！</p>
-        ${cards}
-      </div>
-    `;
-
-    this.modalBody.querySelectorAll<HTMLButtonElement>('[data-spawn-bp]').forEach((b) => {
-      b.addEventListener('click', () => {
-        spawnBlueprintAtPlayer(state, b.dataset.spawnBp as BlueprintId);
-        this.cb.onSfx?.('glue');
-        this.closeBag();
-      });
-    });
-  }
-
-  private renderMapTab(state: WildsWorldState): void {
-    const shrineRows = state.shrines
-      .map((s) => {
-        return `<div class="bag-item-row">
-          <div><strong>${s.completed ? '💠' : '⛩️'} ${s.nameJa}</strong> (${s.biome})<br><small>${s.completed ? 'クリア済（ワープ可能）' : '未発見 — 祈ってハートの器+1'}</small></div>
-          ${s.completed ? `<button class="action-pill-btn" data-warp-x="${s.x}" data-warp-z="${s.z}">ワープ</button>` : ''}
-        </div>`;
-      })
-      .join('');
-
-    const outpostRows = state.outposts
-      .map((o) => `<div class="bag-item-row"><div><strong>${o.cleared ? '🏴' : '⚔️'} ${o.nameJa}</strong><br><small>${o.cleared ? '制圧完了' : '敵拠点 — 制圧して宝箱を奪え！'}</small></div></div>`)
-      .join('');
-
-    const boss = state.enemies.find((e) => e.kind === 'sky_boss');
-    const bossDone = !boss || boss.state === 'dead';
-
-    this.modalBody.innerHTML = `
-      <div class="bag-section">
-        <div class="bag-sec-title">🎯 冒険の目的</div>
-        <div class="bag-item-row">
-          <div><strong>👑 天空の古代機神「ゾナウ・ゴリアテ」討伐</strong><br><small>上昇気流とパラセール（またはエアバイク）で上空のアリーナへ！</small></div>
-          <span class="${bossDone ? 'badge-ok' : 'badge-warn'}">${bossDone ? '撃破済！' : '上空y=62m'}</span>
-        </div>
-        <button id="btn-warp-camp" class="secondary-sm-btn">⛺ 始まりの焚き火へファストトラベル</button>
-      </div>
-      <div class="bag-section">
-        <div class="bag-sec-title">⛩️ 試練の祠 (${state.stats.shrinesCleared}/${SHRINE_DEFS.length})</div>
-        ${shrineRows}
-      </div>
-      <div class="bag-section">
-        <div class="bag-sec-title">🏴 敵拠点 (${state.stats.outpostsCleared}/${state.outposts.length})</div>
-        ${outpostRows}
-      </div>
-    `;
-
-    document.getElementById('btn-warp-camp')?.addEventListener('click', () => {
-      state.player.x = 0;
-      state.player.z = 58;
-      state.player.y = getTerrainHeight(0, 58);
-      state.player.mountedContraptionId = null;
-      state.player.mode = 'ground';
-      state.toastText = '⛺ 始まりの焚き火へワープしました';
-      state.toastTimer = 2.0;
-      this.closeBag();
-    });
-
-    this.modalBody.querySelectorAll<HTMLButtonElement>('[data-warp-x]').forEach((b) => {
-      b.addEventListener('click', () => {
-        const wx = Number(b.dataset.warpX);
-        const wz = Number(b.dataset.warpZ) + 3.5;
-        state.player.x = wx;
-        state.player.z = wz;
-        state.player.y = getTerrainHeight(wx, wz);
-        state.player.mountedContraptionId = null;
-        state.player.mode = 'ground';
-        state.toastText = '💠 祠へワープしました！';
-        state.toastTimer = 2.0;
-        this.closeBag();
-      });
+    document.getElementById('btn-rank-up')?.addEventListener('click', () => {
+      upgradeSettlementRank(state, this.cb);
+      this.render();
     });
   }
 }

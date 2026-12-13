@@ -1,972 +1,698 @@
-import * as THREE from 'three';
-import { getEffectiveWeaponStats, getEquippedWeapon } from '../sim/fuse';
-import type {
-  Contraption,
-  ContraptionPart,
-  UltrahandPartKind,
-  WildsInput,
-  WildsWorldState,
-} from '../sim/types';
+import type { SpriteAssetManager } from '../core/assets';
 import {
-  getBiomeAt,
-  getTerrainHeight,
-  getTerrainNormal,
-  getTrailFactor,
-  sampleWalkableSurface,
-  WATER_LEVEL,
-  WORLD_HALF_EXTENT,
-} from '../world/terrain';
-import { createChibikkoModel, type ChibikkoVisualRig } from './chibikkoModel';
-import { createSkyWaterGrassSystem, type SkyWaterGrassSystem } from './skyWaterGrass';
+  ANIMAL_DEFS,
+  BUILDING_DEFS,
+  CREW_JOBS,
+  SETTLEMENT_RANKS,
+  type BuildingKind,
+} from '../data/catalog';
+import type { BuildingEntity, ResourceNode, WildsWorldState } from '../sim/types';
+import { canPlaceBuildingAt } from '../sim/world';
+import { POND_CENTER_X, POND_CENTER_Y, POND_RX, POND_RY } from '../sim/worldGen';
+import { buildWildernessGroundCanvas } from './groundCache';
 import {
-  getPainterlyTerrainTexture,
-  getWoodBarkTexture,
-  makeToonMat,
-  makeVinylMat,
-} from './toonMaterials';
-import {
-  buildDetailedWorldScenery,
-  createDetailedCampfireGroup,
-  createDetailedEnemyMesh,
-  createDetailedPickupMesh,
-} from './worldAssets';
+  drawAnimatedCharacterSprite,
+  drawContactShadow,
+  drawManagedSprite,
+} from './spriteRenderer';
 
-export interface ProjectedOverlay {
-  staminaScreen: { x: number; y: number } | null;
-  lockOnScreen: { x: number; y: number; nameJa: string } | null;
-  popups: Array<{ x: number; y: number; text: string; color: string; alpha: number }>;
-  enemyBars: Array<{ x: number; y: number; nameJa: string; ratio: number; isBoss: boolean }>;
+interface RenderableItem {
+  readonly sortY: number;
+  readonly draw: (ctx: CanvasRenderingContext2D) => void;
 }
 
-function buildPartMesh(kind: UltrahandPartKind, isPreview = false): THREE.Group {
-  const g = new THREE.Group();
-  const bark = getWoodBarkTexture();
-  const baseMat = (
-    hex: string,
-    opts?: { emitHex?: string; metalness?: number; roughness?: number; map?: THREE.Texture }
-  ) =>
-    makeVinylMat(hex, {
-      transparent: isPreview,
-      opacity: isPreview ? 0.58 : 1,
-      emissive: isPreview ? '#22c55e' : opts?.emitHex ?? '#000000',
-      emissiveIntensity: isPreview ? 0.65 : opts?.emitHex ? 0.55 : 0,
-      metalness: opts?.metalness ?? 0.1,
-      roughness: opts?.roughness ?? 0.62,
-      map: isPreview ? undefined : opts?.map,
-    });
+export class WorldRenderer25D {
+  private readonly canvas: HTMLCanvasElement;
+  private readonly ctx: CanvasRenderingContext2D;
+  private readonly assets: SpriteAssetManager;
+  private readonly groundCanvas: HTMLCanvasElement;
 
-  if (kind === 'plank') {
-    const board = new THREE.Mesh(
-      new THREE.BoxGeometry(2.1, 0.22, 2.7),
-      baseMat('#b8682b', { map: bark, roughness: 0.82 })
-    );
-    board.castShadow = !isPreview;
-    board.receiveShadow = true;
-    const strapMat = baseMat('#475569', { metalness: 0.55, roughness: 0.4 });
-    for (const z of [-0.95, 0.95]) {
-      const strap = new THREE.Mesh(new THREE.BoxGeometry(2.14, 0.24, 0.14), strapMat);
-      strap.position.z = z;
-      g.add(strap);
-    }
-    g.add(board);
-  } else if (kind === 'log') {
-    const log = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.32, 0.34, 2.8, 12),
-      baseMat('#7c431b', { map: bark, roughness: 0.88 })
-    );
-    log.rotation.x = Math.PI * 0.5;
-    log.castShadow = !isPreview;
-    g.add(log);
-  } else if (kind === 'wheel') {
-    const tire = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.46, 0.46, 0.34, 16),
-      baseMat('#1e293b', { roughness: 0.78 })
-    );
-    tire.rotation.z = Math.PI * 0.5;
-    tire.castShadow = !isPreview;
-    const hub = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.22, 0.22, 0.38, 12),
-      baseMat('#14b8a6', { emitHex: '#0d9488', metalness: 0.45, roughness: 0.3 })
-    );
-    hub.rotation.z = Math.PI * 0.5;
-    g.add(tire, hub);
-  } else if (kind === 'fan') {
-    const housing = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.5, 0.5, 0.36, 16),
-      baseMat('#334155', { metalness: 0.45, roughness: 0.42 })
-    );
-    housing.rotation.x = Math.PI * 0.5;
-    housing.castShadow = !isPreview;
-    const rim = new THREE.Mesh(
-      new THREE.TorusGeometry(0.49, 0.06, 8, 18),
-      baseMat('#0f766e', { metalness: 0.5 })
-    );
-    const blades = new THREE.Mesh(
-      new THREE.BoxGeometry(0.76, 0.14, 0.06),
-      baseMat('#2dd4bf', { emitHex: '#14b8a6', roughness: 0.28 })
-    );
-    blades.name = 'rotor';
-    blades.position.z = -0.18;
-    const blades2 = blades.clone();
-    blades2.rotation.z = Math.PI * 0.5;
-    blades.add(blades2);
-    g.add(housing, rim, blades);
-  } else if (kind === 'rocket') {
-    const body = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.24, 0.3, 1.15, 14),
-      baseMat('#0f766e', { metalness: 0.38, roughness: 0.38 })
-    );
-    body.rotation.x = Math.PI * 0.5;
-    body.castShadow = !isPreview;
-    const nose = new THREE.Mesh(
-      new THREE.ConeGeometry(0.24, 0.38, 14),
-      baseMat('#2dd4bf', { emitHex: '#14b8a6', roughness: 0.25 })
-    );
-    nose.rotation.x = -Math.PI * 0.5;
-    nose.position.z = -0.76;
-    const flame = new THREE.Mesh(
-      new THREE.ConeGeometry(0.22, 0.95, 8),
-      makeToonMat('#f97316', { emissive: '#f97316', emissiveIntensity: 1.0 })
-    );
-    flame.rotation.x = Math.PI * 0.5;
-    flame.position.z = 0.98;
-    flame.name = 'rocketFlame';
-    flame.visible = false;
-    g.add(body, nose, flame);
-  } else {
-    // Steer control stick
-    const ped = new THREE.Mesh(
-      new THREE.BoxGeometry(0.48, 0.52, 0.52),
-      baseMat('#334155', { metalness: 0.4, roughness: 0.48 })
-    );
-    const bar = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.06, 0.06, 0.72, 10),
-      baseMat('#facc15', { metalness: 0.55, roughness: 0.3 })
-    );
-    bar.rotation.z = Math.PI * 0.5;
-    bar.position.set(0, 0.34, -0.1);
-    const orb = new THREE.Mesh(
-      new THREE.OctahedronGeometry(0.15, 0),
-      baseMat('#2dd4bf', { emitHex: '#14b8a6', roughness: 0.2 })
-    );
-    orb.position.set(0, 0.45, -0.1);
-    g.add(ped, bar, orb);
-  }
-  return g;
-}
+  private viewW = 1280;
+  private viewH = 720;
+  private dpr = 1;
+  private zoom = 1;
+  private camX = 1200;
+  private camY = 1020;
 
-export class WorldRenderer {
-  public readonly renderer: THREE.WebGLRenderer;
-  public readonly scene: THREE.Scene;
-  public readonly camera: THREE.PerspectiveCamera;
-  private readonly dirLight: THREE.DirectionalLight;
-  private readonly rimLight: THREE.DirectionalLight;
-  private readonly hemiLight: THREE.HemisphereLight;
-  private readonly chibikko: ChibikkoVisualRig;
-  private readonly skyWaterGrass: SkyWaterGrassSystem;
-
-  private readonly shrineMeshes = new Map<string, THREE.Group>();
-  private readonly campfireMeshes = new Map<
-    string,
-    { group: THREE.Group; flame: THREE.Group; light: THREE.PointLight }
-  >();
-  private readonly chestMeshes = new Map<string, { group: THREE.Group; lid: THREE.Object3D }>();
-  private readonly pickupMeshes = new Map<string, THREE.Group>();
-  private readonly enemyMeshes = new Map<
-    string,
-    {
-      group: THREE.Group;
-      frozenShell: THREE.Mesh;
-      windupRing: THREE.Mesh;
-      laserBeam?: THREE.Mesh;
-    }
-  >();
-  private readonly arrowMeshes = new Map<string, THREE.Mesh>();
-  private readonly loosePartMeshes = new Map<string, THREE.Group>();
-  private readonly contraptionGroups = new Map<string, { group: THREE.Group; sig: string }>();
-  private readonly vfxMeshes = new Map<number, THREE.Mesh>();
-  private readonly updraftRibbons: THREE.Mesh[] = [];
-  private readonly waterfalls: THREE.Mesh[] = [];
-
-  private readonly ultrahandBeam: THREE.Line;
-  private snapGhost: THREE.Group | null = null;
-  private snapGhostKind: UltrahandPartKind | null = null;
-
-  private readonly sunDirVec = new THREE.Vector3(0.45, 0.65, 0.55).normalize();
-  private readonly playerPosVec = new THREE.Vector3();
-
-  private camX = 0;
-  private camY = 12;
-  private camZ = 84;
-  private lookX = 0;
-  private lookY = 8;
-  private lookZ = 74;
-
-  constructor(canvas: HTMLCanvasElement) {
-    this.renderer = new THREE.WebGLRenderer({
-      canvas,
-      antialias: true,
-      powerPreference: 'high-performance',
-    });
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.06;
-
-    this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color('#7ec8f2');
-    this.scene.fog = new THREE.Fog('#c8e8fb', 115, 345);
-
-    this.camera = new THREE.PerspectiveCamera(50, 16 / 9, 0.25, 580);
-
-    // 3-Point Vibrant Zelda/Nintendo Outdoor Lighting
-    this.hemiLight = new THREE.HemisphereLight('#c8ecff', '#557845', 0.96);
-    this.scene.add(this.hemiLight);
-
-    this.dirLight = new THREE.DirectionalLight('#fff5da', 1.78);
-    this.dirLight.position.set(55, 95, 65);
-    this.dirLight.castShadow = true;
-    this.dirLight.shadow.mapSize.set(1024, 1024);
-    this.dirLight.shadow.bias = -0.0005;
-    this.dirLight.shadow.normalBias = 0.035;
-    this.dirLight.shadow.camera.near = 10;
-    this.dirLight.shadow.camera.far = 220;
-    const sd = 52;
-    this.dirLight.shadow.camera.left = -sd;
-    this.dirLight.shadow.camera.right = sd;
-    this.dirLight.shadow.camera.top = sd;
-    this.dirLight.shadow.camera.bottom = -sd;
-    this.scene.add(this.dirLight);
-    this.scene.add(this.dirLight.target);
-
-    // Cool sky-blue rim fill light so Chibikko's sculpted vinyl silhouette pops against foliage
-    this.rimLight = new THREE.DirectionalLight('#93c5fd', 0.48);
-    this.rimLight.position.set(-45, 32, -55);
-    this.scene.add(this.rimLight);
-
-    // Build Rich Commercial-Grade 3D World Geometry
-    this.buildTerrain();
-    this.skyWaterGrass = createSkyWaterGrassSystem(this.scene);
-    const scenery = buildDetailedWorldScenery(this.scene);
-    this.updraftRibbons.push(...scenery.updraftRibbons);
-    this.waterfalls.push(...scenery.waterfalls);
-
-    // Sculpted gang.jpg-Faithful Articulated Chibikko Boss Hero
-    this.chibikko = createChibikkoModel();
-    this.scene.add(this.chibikko.root);
-
-    // Ultrahand Green Magic Beam
-    const beamGeo = new THREE.BufferGeometry().setFromPoints([
-      new THREE.Vector3(),
-      new THREE.Vector3(0, 1, 0),
-    ]);
-    const beamMat = new THREE.LineBasicMaterial({
-      color: '#4ade80',
-      transparent: true,
-      opacity: 0.92,
-    });
-    this.ultrahandBeam = new THREE.Line(beamGeo, beamMat);
-    this.ultrahandBeam.visible = false;
-    this.scene.add(this.ultrahandBeam);
+  public constructor(canvas: HTMLCanvasElement, assets: SpriteAssetManager) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d')!;
+    this.assets = assets;
+    this.groundCanvas = buildWildernessGroundCanvas();
   }
 
   public resize(width: number, height: number, dpr = 1): void {
-    const safeW = Math.max(2, width);
-    const safeH = Math.max(2, height);
-    this.renderer.setPixelRatio(Math.min(1.5, Math.max(1, dpr)));
-    this.renderer.setSize(safeW, safeH, false);
-    this.camera.aspect = safeW / safeH;
-    this.camera.updateProjectionMatrix();
+    this.viewW = Math.max(2, width);
+    this.viewH = Math.max(2, height);
+    this.dpr = Math.min(2, Math.max(1, dpr));
+    this.canvas.width = Math.round(this.viewW * this.dpr);
+    this.canvas.height = Math.round(this.viewH * this.dpr);
+    // Keep world scale comfortable on both wide desktop and compact mobile portrait!
+    this.zoom = this.viewW < 640 ? 0.88 : 1.06;
   }
 
-  private buildTerrain(): void {
-    const size = WORLD_HALF_EXTENT * 2;
-    const segs = 124;
-    const geo = new THREE.PlaneGeometry(size, size, segs, segs);
-    geo.rotateX(-Math.PI * 0.5);
-
-    const pos = geo.attributes.position;
-    const colors = new Float32Array(pos.count * 3);
-    const c = new THREE.Color();
-    const roadColor = new THREE.Color('#c8a775');
-    const cliffRockColor = new THREE.Color('#77685b');
-    const snowRockColor = new THREE.Color('#7c8a9e');
-
-    for (let i = 0; i < pos.count; i++) {
-      const x = pos.getX(i);
-      const z = pos.getZ(i);
-      const y = getTerrainHeight(x, z);
-      pos.setY(i, y);
-
-      const n = getTerrainNormal(x, z);
-      const biome = getBiomeAt(x, z);
-      const trail = getTrailFactor(x, z);
-
-      if (y < WATER_LEVEL + 0.52) {
-        // Warm golden-sand lakebed & shoreline transitioning into wet sand
-        const wet = Math.max(0, Math.min(1, (WATER_LEVEL + 0.52 - y) / 1.4));
-        c.set('#e7d29d').lerp(new THREE.Color('#b69e6d'), wet);
-      } else if (n.y < 0.72) {
-        // Crisp climbable cliff rock with subtle elevation strata
-        const strata = (Math.sin(y * 1.4) + 1) * 0.08;
-        c.copy(biome === 'snow' ? snowRockColor : cliffRockColor).offsetHSL(0, 0, strata - 0.04);
-      } else {
-        if (biome === 'snow') {
-          c.set('#eef4fa');
-        } else if (biome === 'forest') {
-          const patch = Math.sin(x * 0.09) * Math.cos(z * 0.09);
-          c.set(patch > 0 ? '#2f854b' : '#256c3c');
-        } else if (biome === 'ruins') {
-          const patch = Math.sin(x * 0.1 + z * 0.08);
-          c.set(patch > 0 ? '#c4ab77' : '#a99766');
-        } else {
-          // Lush BotW/TotK painterly meadow greens with sunlit mottling
-          const patch = Math.sin(x * 0.065) * Math.cos(z * 0.065) + Math.sin((x + z) * 0.03) * 0.5;
-          c.set('#59bc4d').lerp(new THREE.Color('#77cf53'), Math.max(0, Math.min(1, patch * 0.45 + 0.5)));
-        }
-
-        // Smoothly blend beaten-earth adventure trails over walkable terrain!
-        if (trail > 0.01 && n.y >= 0.76) {
-          c.lerp(roadColor, trail * 0.88);
-        }
-      }
-
-      colors[i * 3] = c.r;
-      colors[i * 3 + 1] = c.g;
-      colors[i * 3 + 2] = c.b;
-    }
-
-    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-    geo.computeVertexNormals();
-
-    const terrainMat = new THREE.MeshLambertMaterial({
-      color: '#ffffff',
-      vertexColors: true,
-      map: getPainterlyTerrainTexture(),
-    });
-    const mesh = new THREE.Mesh(geo, terrainMat);
-    mesh.receiveShadow = true;
-    this.scene.add(mesh);
+  public screenToWorld(screenX: number, screenY: number): { x: number; y: number } {
+    const wx = (screenX - this.viewW * 0.5) / this.zoom + this.camX;
+    const wy = (screenY - this.viewH * 0.5) / this.zoom + this.camY;
+    return { x: wx, y: wy };
   }
 
-  public syncAndRender(
+  public render(
     state: Readonly<WildsWorldState>,
-    input: Readonly<WildsInput>,
-    width: number,
-    height: number
-  ): ProjectedOverlay {
-    this.syncLighting(state);
-    this.syncShrines(state);
-    this.syncCampfires(state);
-    this.syncChests(state);
-    this.syncPickups(state);
-    this.syncEnemies(state);
-    this.syncArrows(state);
-    this.syncLooseParts(state);
-    this.syncContraptions(state);
-    this.syncUltrahandVfx(state);
-    this.syncBurstVfx(state);
+    pointerScreen: { x: number; y: number; hasPointer: boolean }
+  ): void {
+    const ctx = this.ctx;
 
-    // Animate Hero Chibikko Boss (on title screen, turn 3/4 toward camera so gang.jpg face shines!)
-    const eq = getEquippedWeapon(state);
-    const eqStats = getEffectiveWeaponStats(eq);
-    const displayYaw = state.phase === 'title' ? -2.62 : state.player.yaw;
-    this.chibikko.update({
-      x: state.player.x,
-      y: state.player.y,
-      z: state.player.z,
-      yaw: displayYaw,
-      mode: state.player.mode,
-      walkPhase: state.player.walkPhase,
-      attackTimer: state.player.attackAnimTimer,
-      comboStep: state.player.comboStep,
-      dodgeTimer: state.player.dodgeTimer,
-      landingSquash: state.player.landingSquash,
-      bowAiming: state.player.bowAiming,
-      hasWeapon: eq !== null,
-      fuseId: eq?.fuseId ?? null,
-      weaponColor: eqStats.color,
-      ultrahandActive: state.ultrahand.active,
-      simTime: state.simTime,
-    });
+    // Smooth camera tracking Chibikko Boss
+    const targetCamX =
+      state.phase === 'title'
+        ? state.player.x + Math.sin(state.simTime * 0.32) * 38
+        : state.player.x;
+    const targetCamY =
+      state.phase === 'title'
+        ? state.player.y + 42 + Math.cos(state.simTime * 0.25) * 18
+        : state.player.y;
 
-    // Animate spiraling updraft wind ribbons & shimmering sky waterfalls
-    for (const r of this.updraftRibbons) {
-      const ud = r.userData as { yMin: number; yMax: number; speed: number };
-      r.position.y += 0.14;
-      r.rotation.z += 0.055;
-      if (r.position.y > ud.yMax) r.position.y = ud.yMin;
-    }
-    for (let i = 0; i < this.waterfalls.length; i++) {
-      const wf = this.waterfalls[i];
-      wf.scale.x = 0.94 + Math.sin(state.simTime * 5 + i) * 0.07;
-    }
+    const halfW = (this.viewW * 0.5) / this.zoom;
+    const halfH = (this.viewH * 0.5) / this.zoom;
+    const clampedX = Math.max(halfW, Math.min(state.worldWidth - halfW, targetCamX));
+    const clampedY = Math.max(halfH, Math.min(state.worldHeight - halfH, targetCamY));
 
-    // Update orbital third-person / Z-targeting / scenic Title camera
-    this.updateCamera(state, input);
+    this.camX += (clampedX - this.camX) * 0.14;
+    this.camY += (clampedY - this.camY) * 0.14;
 
-    // Update Atmospheric Sky Dome, Shoreline-Foam Water, Wind-Swaying Grass & Clouds
-    this.playerPosVec.set(state.player.x, state.player.y, state.player.z);
-    this.skyWaterGrass.update({
-      simTime: state.simTime,
-      timeOfDay: state.timeOfDay,
-      biome: state.currentBiome,
-      cameraPos: this.camera.position,
-      playerPos: this.playerPosVec,
-      sunDir: this.sunDirVec,
-    });
+    ctx.save();
+    ctx.scale(this.dpr, this.dpr);
+    ctx.fillStyle = '#3b6b3a';
+    ctx.fillRect(0, 0, this.viewW, this.viewH);
 
-    // Directional sun light follows player for crisp 2048px shadows everywhere
-    this.dirLight.position.set(
-      this.lookX + this.sunDirVec.x * 86,
-      this.lookY + this.sunDirVec.y * 86,
-      this.lookZ + this.sunDirVec.z * 86
-    );
-    this.dirLight.target.position.set(this.lookX, this.lookY, this.lookZ);
+    // Camera transform
+    ctx.save();
+    ctx.translate(this.viewW * 0.5, this.viewH * 0.5);
+    ctx.scale(this.zoom, this.zoom);
+    ctx.translate(-this.camX, -this.camY);
 
-    this.renderer.render(this.scene, this.camera);
+    const minVisX = this.camX - halfW - 140;
+    const maxVisX = this.camX + halfW + 140;
+    const minVisY = this.camY - halfH - 140;
+    const maxVisY = this.camY + halfH + 140;
 
-    return this.computeProjectedOverlays(state, width, height);
-  }
+    // 1. Blit pre-rendered painterly ground
+    ctx.drawImage(this.groundCanvas, 0, 0);
 
-  private syncLighting(state: Readonly<WildsWorldState>): void {
-    const t = state.timeOfDay;
-    const dayBlend = Math.max(0, Math.sin(((t - 6) / 12) * Math.PI));
-    const dusk =
-      Math.exp(-Math.pow((t - 18.2) / 1.8, 2)) + Math.exp(-Math.pow((t - 6.0) / 1.5, 2));
+    // 2. Animated water shimmer ripples on spring pond & river
+    this.drawAnimatedWaterRipples(ctx, state.simTime, minVisX, maxVisX);
 
-    // Sun arcs gently across the sky with time of day
-    const sunAz = ((t - 6) / 12) * Math.PI;
-    this.sunDirVec
-      .set(Math.cos(sunAz) * 0.55 + 0.25, Math.max(0.28, Math.sin(sunAz) * 0.88), 0.52)
-      .normalize();
-
-    const fogColor = new THREE.Color('#162540')
-      .lerp(new THREE.Color('#c8e8fb'), dayBlend)
-      .lerp(new THREE.Color('#fdba74'), Math.min(0.55, dusk * 0.65));
-
-    if (state.currentBiome === 'snow') {
-      fogColor.lerp(new THREE.Color('#dce6f2'), 0.38);
-    } else if (state.currentBiome === 'sky') {
-      fogColor.lerp(new THREE.Color('#bae6fd'), 0.25);
+    // 3. Organic cleared dirt courtyard pads under player-built buildings
+    for (const b of state.buildings) {
+      if (b.x < minVisX || b.x > maxVisX || b.y < minVisY || b.y > maxVisY) continue;
+      if (b.kind === 'farm_plot') continue;
+      const r = BUILDING_DEFS[b.kind].radius * 1.25;
+      const g = ctx.createRadialGradient(b.x, b.y + 4, r * 0.2, b.x, b.y + 4, r);
+      g.addColorStop(0, 'rgba(186, 152, 102, 0.52)');
+      g.addColorStop(1, 'rgba(186, 152, 102, 0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.ellipse(b.x, b.y + 4, r, r * 0.68, 0, 0, Math.PI * 2);
+      ctx.fill();
     }
 
-    this.scene.background = fogColor;
-    if (this.scene.fog instanceof THREE.Fog) {
-      this.scene.fog.color.copy(fogColor);
+    // 4. Collect Y-sorted 2.5D entities
+    const items: RenderableItem[] = [];
+
+    // Resource Nodes
+    for (const n of state.nodes) {
+      if (n.depleted) continue;
+      if (n.x < minVisX || n.x > maxVisX || n.y < minVisY || n.y > maxVisY) continue;
+      items.push({
+        sortY: n.y,
+        draw: (c) => this.drawResourceNode(c, n),
+      });
     }
 
-    const sunTint = new THREE.Color('#fff5da').lerp(
-      new THREE.Color('#fb923c'),
-      Math.min(0.6, dusk * 0.7)
-    );
-    this.dirLight.color.copy(sunTint);
-    this.dirLight.intensity = 0.55 + dayBlend * 1.3;
-    this.hemiLight.intensity = 0.58 + dayBlend * 0.44;
-    this.rimLight.intensity = 0.35 + dayBlend * 0.22;
-  }
-
-  private syncShrines(state: Readonly<WildsWorldState>): void {
-    for (const s of state.shrines) {
-      let grp = this.shrineMeshes.get(s.id);
-      if (!grp) {
-        grp = new THREE.Group();
-        const base = new THREE.Mesh(
-          new THREE.CylinderGeometry(1.9, 2.35, 0.72, 8),
-          makeVinylMat('#57534e', { roughness: 0.82 })
-        );
-        base.position.y = 0.36;
-        base.receiveShadow = true;
-        base.castShadow = true;
-
-        const ring = new THREE.Mesh(
-          new THREE.TorusGeometry(1.55, 0.14, 8, 22),
-          makeVinylMat('#d97706', { metalness: 0.55, roughness: 0.35 })
-        );
-        ring.rotation.x = Math.PI * 0.5;
-        ring.position.y = 0.74;
-
-        const rock = new THREE.Mesh(
-          new THREE.OctahedronGeometry(1.15, 0),
-          makeVinylMat(s.completed ? '#38bdf8' : '#2dd4bf', {
-            emissive: s.completed ? '#0284c7' : '#f97316',
-            emissiveIntensity: 0.75,
-            roughness: 0.2,
-          })
-        );
-        rock.scale.set(0.82, 1.85, 0.82);
-        rock.position.y = 2.45;
-        rock.name = 'orb';
-
-        const beam = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.16, 0.48, 26, 10),
-          makeToonMat('#5eead4', {
-            emissive: '#2dd4bf',
-            emissiveIntensity: 0.85,
-            transparent: true,
-            opacity: 0.24,
-          })
-        );
-        beam.position.y = 13;
-        grp.add(base, ring, rock, beam);
-        grp.position.set(s.x, s.y, s.z);
-        this.scene.add(grp);
-        this.shrineMeshes.set(s.id, grp);
-      }
-      const orb = grp.getObjectByName('orb') as THREE.Mesh | undefined;
-      if (orb) {
-        orb.rotation.y = state.simTime * 1.4;
-        orb.position.y = 2.45 + Math.sin(state.simTime * 2.5) * 0.22;
-        const m = orb.material as THREE.MeshStandardMaterial;
-        m.emissive.set(s.completed ? '#38bdf8' : '#fb923c');
-      }
+    // Buildings & Farm Plots
+    for (const b of state.buildings) {
+      if (b.x < minVisX || b.x > maxVisX || b.y < minVisY || b.y > maxVisY) continue;
+      items.push({
+        sortY: b.y,
+        draw: (c) => this.drawBuilding(c, state, b),
+      });
     }
-  }
 
-  private syncCampfires(state: Readonly<WildsWorldState>): void {
-    for (const cf of state.campfires) {
-      let entry = this.campfireMeshes.get(cf.id);
-      if (!entry) {
-        entry = createDetailedCampfireGroup(cf);
-        this.scene.add(entry.group);
-        this.campfireMeshes.set(cf.id, entry);
-      }
-      entry.flame.visible = cf.lit;
-      entry.light.intensity = cf.lit ? 2.6 + Math.sin(state.simTime * 11) * 0.42 : 0;
-      if (cf.lit) {
-        entry.flame.scale.y = 1 + Math.sin(state.simTime * 12) * 0.18;
-        entry.flame.rotation.y = state.simTime * 2.2;
-      }
-    }
-  }
-
-  private syncChests(state: Readonly<WildsWorldState>): void {
-    for (const ch of state.chests) {
-      let entry = this.chestMeshes.get(ch.id);
-      if (!entry) {
-        const group = new THREE.Group();
-        group.position.set(ch.x, ch.y, ch.z);
-        const body = new THREE.Mesh(
-          new THREE.BoxGeometry(1.22, 0.72, 0.86),
-          makeVinylMat('#854d0e', { map: getWoodBarkTexture(), roughness: 0.75 })
-        );
-        body.position.y = 0.36;
-        body.castShadow = true;
-        const trim = new THREE.Mesh(
-          new THREE.BoxGeometry(1.26, 0.15, 0.9),
-          makeVinylMat('#facc15', { metalness: 0.65, roughness: 0.28 })
-        );
-        trim.position.y = 0.66;
-        const lock = new THREE.Mesh(
-          new THREE.BoxGeometry(0.24, 0.26, 0.08),
-          makeVinylMat('#fde047', { metalness: 0.72, roughness: 0.22 })
-        );
-        lock.position.set(0, 0.6, -0.45);
-        const lid = new THREE.Mesh(
-          new THREE.BoxGeometry(1.24, 0.28, 0.88),
-          makeVinylMat('#a16207', { map: getWoodBarkTexture(), roughness: 0.72 })
-        );
-        lid.position.y = 0.82;
-        group.add(body, trim, lock, lid);
-        this.scene.add(group);
-        entry = { group, lid };
-        this.chestMeshes.set(ch.id, entry);
-      }
-      entry.lid.rotation.x = ch.opened ? -1.1 : 0;
-      entry.lid.position.y = ch.opened ? 0.95 : 0.82;
-      entry.lid.position.z = ch.opened ? 0.32 : 0;
-    }
-  }
-
-  private syncPickups(state: Readonly<WildsWorldState>): void {
-    const activeIds = new Set<string>();
-    for (const pck of state.pickups) {
-      activeIds.add(pck.id);
-      let mesh = this.pickupMeshes.get(pck.id);
-      if (!mesh) {
-        mesh = createDetailedPickupMesh(pck);
-        this.scene.add(mesh);
-        this.pickupMeshes.set(pck.id, mesh);
-      }
-      mesh.visible = !pck.collected;
-      if (!pck.collected) {
-        mesh.position.set(
-          pck.x,
-          pck.y + 0.42 + Math.sin(state.simTime * 3.1 + pck.x) * 0.1,
-          pck.z
-        );
-        mesh.rotation.y = state.simTime * 1.65;
-      }
-    }
-    for (const [id, mesh] of this.pickupMeshes.entries()) {
-      if (!activeIds.has(id)) {
-        this.scene.remove(mesh);
-        this.pickupMeshes.delete(id);
-      }
-    }
-  }
-
-  private syncEnemies(state: Readonly<WildsWorldState>): void {
-    const activeIds = new Set<string>();
-    for (const e of state.enemies) {
-      activeIds.add(e.id);
-      let entry = this.enemyMeshes.get(e.id);
-      if (!entry) {
-        entry = createDetailedEnemyMesh(e);
-        this.scene.add(entry.group);
-        this.enemyMeshes.set(e.id, entry);
-      }
-      entry.group.visible = e.state !== 'dead';
-      if (e.state === 'dead') continue;
-
-      entry.group.position.set(e.x, e.y, e.z);
-      entry.group.rotation.y = e.yaw;
-      entry.frozenShell.visible = e.frozenTimer > 0;
-      entry.windupRing.visible = e.state === 'windup';
-      if (e.state === 'windup') {
-        const s = 0.5 + 0.65 * (1 - Math.max(0, e.windupTimer) / e.windupMax);
-        entry.windupRing.scale.set(s, 1, s);
-      }
-      if (entry.laserBeam) {
-        entry.laserBeam.visible = e.laserSweepActive;
-        if (e.laserSweepActive) {
-          entry.laserBeam.rotation.y = e.laserAngle - e.yaw;
-        }
-      }
-    }
-    for (const [id, entry] of this.enemyMeshes.entries()) {
-      if (!activeIds.has(id)) {
-        this.scene.remove(entry.group);
-        this.enemyMeshes.delete(id);
-      }
-    }
-  }
-
-  private syncArrows(state: Readonly<WildsWorldState>): void {
-    const active = new Set<string>();
-    for (const a of state.arrows) {
-      active.add(a.id);
-      let mesh = this.arrowMeshes.get(a.id);
-      if (!mesh) {
-        const col = a.element === 'fire' ? '#f97316' : a.element === 'ice' ? '#38bdf8' : '#fef08a';
-        mesh = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.05, 0.05, 0.88, 6),
-          makeToonMat(col, { emissive: col, emissiveIntensity: 0.75 })
-        );
-        this.scene.add(mesh);
-        this.arrowMeshes.set(a.id, mesh);
-      }
-      mesh.position.set(a.x, a.y, a.z);
-      mesh.lookAt(a.x + a.vx, a.y + a.vy, a.z + a.vz);
-      mesh.rotateX(Math.PI * 0.5);
-    }
-    for (const [id, mesh] of this.arrowMeshes.entries()) {
-      if (!active.has(id)) {
-        this.scene.remove(mesh);
-        this.arrowMeshes.delete(id);
-      }
-    }
-  }
-
-  private syncLooseParts(state: Readonly<WildsWorldState>): void {
-    const active = new Set<string>();
-    for (const lp of state.looseParts) {
-      active.add(lp.id);
-      let mesh = this.loosePartMeshes.get(lp.id);
-      if (!mesh) {
-        mesh = buildPartMesh(lp.kind, false);
-        this.scene.add(mesh);
-        this.loosePartMeshes.set(lp.id, mesh);
-      }
-      mesh.position.set(lp.x, lp.y, lp.z);
-      mesh.rotation.y = lp.yaw;
-    }
-    for (const [id, mesh] of this.loosePartMeshes.entries()) {
-      if (!active.has(id)) {
-        this.scene.remove(mesh);
-        this.loosePartMeshes.delete(id);
-      }
-    }
-  }
-
-  private syncContraptions(state: Readonly<WildsWorldState>): void {
-    const active = new Set<string>();
-    for (const c of state.contraptions) {
-      active.add(c.id);
-      const sig = c.parts.map((p) => `${p.id}:${p.kind}`).join('|');
-      let entry = this.contraptionGroups.get(c.id);
-      if (!entry || entry.sig !== sig) {
-        if (entry) this.scene.remove(entry.group);
-        const group = rebuildContraptionGroup(c);
-        this.scene.add(group);
-        entry = { group, sig };
-        this.contraptionGroups.set(c.id, entry);
-      }
-      entry.group.position.set(c.x, c.y, c.z);
-      entry.group.rotation.y = c.yaw;
-
-      for (const child of entry.group.children) {
-        const rotor = child.getObjectByName('rotor');
-        if (rotor && c.powered) {
-          rotor.rotation.z = state.simTime * 18;
-        }
-        const flame = child.getObjectByName('rocketFlame');
-        if (flame) {
-          flame.visible = c.powered && c.rocketTimer > 0;
-        }
-      }
-    }
-    for (const [id, entry] of this.contraptionGroups.entries()) {
-      if (!active.has(id)) {
-        this.scene.remove(entry.group);
-        this.contraptionGroups.delete(id);
-      }
-    }
-  }
-
-  private syncUltrahandVfx(state: Readonly<WildsWorldState>): void {
-    const uh = state.ultrahand;
-    const src = uh.holdingSource;
-    if (uh.active && src && src.type === 'loose') {
-      const lp = state.looseParts.find((p) => p.id === src.id);
-      if (lp) {
-        const posAttr = this.ultrahandBeam.geometry.attributes.position as THREE.BufferAttribute;
-        posAttr.setXYZ(0, state.player.x, state.player.y + 1.0, state.player.z);
-        posAttr.setXYZ(1, lp.x, lp.y, lp.z);
-        posAttr.needsUpdate = true;
-        this.ultrahandBeam.visible = true;
-
-        if (uh.snapTarget) {
-          if (!this.snapGhost || this.snapGhostKind !== lp.kind) {
-            if (this.snapGhost) this.scene.remove(this.snapGhost);
-            this.snapGhost = buildPartMesh(lp.kind, true);
-            this.snapGhostKind = lp.kind;
-            this.scene.add(this.snapGhost);
+    // Wild & Tamed Animals
+    for (const a of state.animals) {
+      if (!a.alive) continue;
+      if (a.x < minVisX || a.x > maxVisX || a.y < minVisY || a.y > maxVisY) continue;
+      items.push({
+        sortY: a.y,
+        draw: (c) => {
+          const def = ANIMAL_DEFS[a.species];
+          drawContactShadow(c, a.x, a.y + 2, 18 * def.scale, 8 * def.scale, 0.28);
+          const spd = Math.hypot(a.vx, a.vy);
+          const drawn = drawAnimatedCharacterSprite(c, this.assets, def.spriteId, {
+            x: a.x,
+            y: a.y,
+            facingVisual: a.facingVisual,
+            moveAngle: a.moveAngle,
+            walkPhase: a.walkPhase,
+            moveRatio: Math.min(1, spd / Math.max(1, def.speed)),
+            swingAnim: a.swingAnim,
+            scale: def.scale,
+            hitFlash: a.hitFlash > 0,
+          });
+          if (!drawn) {
+            c.fillStyle = '#92400e';
+            c.beginPath();
+            c.arc(a.x, a.y - 12, 14, 0, Math.PI * 2);
+            c.fill();
           }
-          this.snapGhost.visible = true;
-          this.snapGhost.position.set(
-            uh.snapTarget.worldX,
-            uh.snapTarget.worldY,
-            uh.snapTarget.worldZ
+
+          // ARK Taming Progress Bar OR Friendly Tamed Badge
+          if (a.mode !== 'wild') {
+            this.drawTagPill(
+              c,
+              a.x,
+              a.y - 46 * def.scale,
+              `${a.mode === 'follow' ? '❤️' : '🏡'} ${a.nameJa.split('（')[0]}`,
+              a.mode === 'follow' ? 'rgba(190, 24, 93, 0.88)' : 'rgba(21, 128, 61, 0.88)'
+            );
+          } else if (a.tameProgress > 0) {
+            this.drawMiniBar(c, a.x, a.y - 42 * def.scale, 46, a.tameProgress / 100, '#f43f5e', `❤️${a.tameProgress}%`);
+          } else if (a.hp < a.maxHp) {
+            this.drawMiniBar(c, a.x, a.y - 42 * def.scale, 40, a.hp / a.maxHp, '#ef4444');
+          }
+        },
+      });
+    }
+
+    // Working Crew Members (8-dir animated Empire allies & townsfolk!)
+    for (const m of state.crew) {
+      if (m.x < minVisX || m.x > maxVisX || m.y < minVisY || m.y > maxVisY) continue;
+      items.push({
+        sortY: m.y,
+        draw: (c) => {
+          const spriteId =
+            m.eraEvolving && state.settlementRank >= 2
+              ? `${m.spriteBase}_era${state.settlementRank}`
+              : m.spriteBase;
+          drawContactShadow(c, m.x, m.y + 2, 17, 7.5, 0.3);
+          const spd = Math.hypot(m.vx, m.vy);
+          const drawn = drawAnimatedCharacterSprite(c, this.assets, spriteId, {
+            x: m.x,
+            y: m.y,
+            facingVisual: m.facingVisual,
+            moveAngle: m.moveAngle,
+            walkPhase: m.walkPhase,
+            moveRatio: Math.min(1, spd / 120),
+            swingAnim: m.swingAnim,
+            scale: 1.0,
+          });
+          if (!drawn) {
+            drawAnimatedCharacterSprite(c, this.assets, m.spriteBase, {
+              x: m.x,
+              y: m.y,
+              facingVisual: m.facingVisual,
+              moveAngle: m.moveAngle,
+              walkPhase: m.walkPhase,
+              moveRatio: Math.min(1, spd / 120),
+              swingAnim: m.swingAnim,
+              scale: 1.0,
+            });
+          }
+          const jobMeta = CREW_JOBS[m.job];
+          this.drawTagPill(
+            c,
+            m.x,
+            m.y - 54,
+            `${jobMeta.icon} ${m.nameJa.split('（')[0]}`,
+            'rgba(15, 23, 42, 0.82)'
           );
-          this.snapGhost.rotation.y = uh.yaw;
-        } else if (this.snapGhost) {
-          this.snapGhost.visible = false;
-        }
-        return;
-      }
+        },
+      });
     }
-    this.ultrahandBeam.visible = false;
-    if (this.snapGhost) this.snapGhost.visible = false;
-  }
 
-  private syncBurstVfx(state: Readonly<WildsWorldState>): void {
-    const active = new Set<number>();
-    for (const v of state.vfx) {
-      active.add(v.id);
-      let mesh = this.vfxMeshes.get(v.id);
-      if (!mesh) {
-        const isFlatRing =
-          v.kind === 'slash' ||
-          v.kind === 'shock' ||
-          v.kind === 'shrine' ||
-          v.kind === 'boss_laser' ||
-          v.kind === 'glue' ||
-          v.kind === 'heal' ||
-          v.kind === 'splash';
-        const geo =
-          v.kind === 'slash'
-            ? new THREE.RingGeometry(0.4, v.radius, 18, 1, 0, Math.PI * 1.15)
-            : v.kind === 'splash'
-            ? new THREE.TorusGeometry(0.65, 0.08, 7, 20)
-            : isFlatRing
-            ? new THREE.TorusGeometry(0.95, 0.09, 8, 22)
-            : v.kind === 'dust'
-            ? new THREE.SphereGeometry(0.32, 8, 8)
-            : new THREE.SphereGeometry(0.45, 10, 10);
-        const mat = makeToonMat(v.color, {
-          emissive: v.kind === 'dust' ? '#94a3b8' : v.color,
-          emissiveIntensity: v.kind === 'dust' ? 0.22 : 0.85,
-          transparent: true,
-          opacity: v.kind === 'dust' ? 0.55 : 0.82,
-          side: THREE.DoubleSide,
-        });
-        mesh = new THREE.Mesh(geo, mat);
-        if (isFlatRing) {
-          mesh.rotation.x = Math.PI * 0.5;
-        }
-        this.scene.add(mesh);
-        this.vfxMeshes.set(v.id, mesh);
-      }
-      const p = v.life / Math.max(0.01, v.maxLife);
-      const lift = v.kind === 'dust' ? p * 0.45 : 0;
-      mesh.position.set(v.x, v.y + lift, v.z);
-      const scale =
-        v.kind === 'slash'
-          ? 0.75 + p * 0.5
-          : v.kind === 'dust'
-          ? 0.55 + p * v.radius * 1.25
-          : 0.4 + p * v.radius;
-      mesh.scale.setScalar(scale);
-      const baseOp = v.kind === 'dust' ? 0.55 : 0.85;
-      (mesh.material as THREE.MeshToonMaterial).opacity = Math.max(0, baseOp * (1 - p));
+    // Night Raider Enemies
+    for (const e of state.enemies) {
+      if (!e.alive) continue;
+      if (e.x < minVisX || e.x > maxVisX || e.y < minVisY || e.y > maxVisY) continue;
+      items.push({
+        sortY: e.y,
+        draw: (c) => {
+          const spriteId =
+            (e.spriteBase === 'enemy_punk_boy' || e.spriteBase === 'enemy_elite_thug') &&
+            state.settlementRank >= 2
+              ? `${e.spriteBase}_era${state.settlementRank}`
+              : e.spriteBase;
+          const sc = e.kind === 'boss' ? 1.25 : 1.04;
+          drawContactShadow(c, e.x, e.y + 2, 18 * sc, 8 * sc, 0.32);
+          const drawn = drawAnimatedCharacterSprite(c, this.assets, spriteId, {
+            x: e.x,
+            y: e.y,
+            facingVisual: e.facingVisual,
+            moveAngle: e.moveAngle,
+            walkPhase: e.walkPhase,
+            moveRatio: 0.9,
+            swingAnim: e.swingAnim,
+            scale: sc,
+            hitFlash: e.hitFlash > 0,
+          });
+          if (!drawn) {
+            drawAnimatedCharacterSprite(c, this.assets, e.spriteBase, {
+              x: e.x,
+              y: e.y,
+              facingVisual: e.facingVisual,
+              moveAngle: e.moveAngle,
+              walkPhase: e.walkPhase,
+              moveRatio: 0.9,
+              swingAnim: e.swingAnim,
+              scale: sc,
+              hitFlash: e.hitFlash > 0,
+            });
+          }
+          this.drawMiniBar(c, e.x, e.y - 58 * sc, e.kind === 'boss' ? 58 : 42, e.hp / e.maxHp, '#ef4444', e.nameJa);
+        },
+      });
     }
-    for (const [id, mesh] of this.vfxMeshes.entries()) {
-      if (!active.has(id)) {
-        this.scene.remove(mesh);
-        mesh.geometry.dispose();
-        (mesh.material as THREE.Material).dispose();
-        this.vfxMeshes.delete(id);
-      }
-    }
-  }
 
-  private updateCamera(state: Readonly<WildsWorldState>, input: Readonly<WildsInput>): void {
+    // Player: Chibikko Gang Boss (evolves boss_lv1 -> boss_lv6 with Settlement Rank!)
     const p = state.player;
-    if (state.phase === 'title') {
-      // Heroic front-3/4 portrait framing BOTH Chibikko's sculpted gang.jpg face/suit
-      // AND the sweeping open world behind him (mossy archway, Base Camp, Mirror Lake, Frostpeak & Sky Islands)!
-      const sway = Math.sin(state.simTime * 0.35) * 0.22;
-      const isPortrait = this.camera.aspect < 1;
-      const sideOff = isPortrait ? 0.72 : 1.05;
-      const distZ = isPortrait ? 3.85 : 3.45;
-      this.camera.position.set(p.x + sideOff + sway, p.y + 1.44, p.z + distZ);
-      this.camera.lookAt(p.x + (isPortrait ? 0.12 : 0.25), p.y + 1.48, p.z - 4.0);
-      this.lookX = p.x;
-      this.lookY = p.y + 1.2;
-      this.lookZ = p.z;
+    items.push({
+      sortY: p.y,
+      draw: (c) => {
+        const rankDef = SETTLEMENT_RANKS[Math.min(SETTLEMENT_RANKS.length - 1, state.settlementRank - 1)];
+        drawContactShadow(c, p.x, p.y + 3, 21, 9, 0.34);
+
+        // Crisp action swing arc VFX
+        if (p.swingAnim > 0.15) {
+          c.save();
+          c.strokeStyle =
+            p.toolTier === 'iron_gear'
+              ? 'rgba(147, 197, 253, 0.85)'
+              : p.toolTier === 'wood_spear'
+              ? 'rgba(253, 224, 71, 0.85)'
+              : 'rgba(255, 255, 255, 0.72)';
+          c.lineWidth = 5;
+          c.lineCap = 'round';
+          const arcCenter = p.moveAngle;
+          c.beginPath();
+          c.arc(p.x, p.y - 18, 42, arcCenter - 0.85, arcCenter + 0.85);
+          c.stroke();
+          c.restore();
+        }
+
+        const moveRatio = Math.min(1, Math.hypot(p.vx, p.vy) / 170);
+        const drawn = drawAnimatedCharacterSprite(c, this.assets, rankDef.bossSpriteId, {
+          x: p.x,
+          y: p.y,
+          facingVisual: p.facingVisual,
+          moveAngle: p.moveAngle,
+          walkPhase: p.walkPhase,
+          moveRatio,
+          swingAnim: p.swingAnim,
+          scale: 1.16,
+          hitFlash: p.hitFlash > 0,
+        });
+        if (!drawn) {
+          c.fillStyle = '#1e293b';
+          c.beginPath();
+          c.arc(p.x, p.y - 22, 16, 0, Math.PI * 2);
+          c.fill();
+        }
+      },
+    });
+
+    items.sort((a, b) => a.sortY - b.sortY);
+    for (const item of items) {
+      item.draw(ctx);
+    }
+
+    // 5. Watchtower Arrows & Particles
+    for (const pr of state.projectiles) {
+      ctx.save();
+      const ang = Math.atan2(pr.ty - pr.y, pr.tx - pr.x);
+      ctx.translate(pr.x, pr.y);
+      ctx.rotate(ang);
+      ctx.strokeStyle = '#fef08a';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(-10, 0);
+      ctx.lineTo(8, 0);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    for (const pt of state.particles) {
+      const alpha = Math.max(0, 1 - pt.life / pt.maxLife);
+      ctx.fillStyle = pt.color;
+      ctx.globalAlpha = alpha;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, pt.size, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    // 6. Live Building Placement Ghost Preview
+    if (state.placingBuilding && state.phase === 'playing') {
+      this.drawPlacementGhost(ctx, state, state.placingBuilding, pointerScreen);
+    }
+
+    // 7. Floating Damage / Pickup Popups
+    ctx.textAlign = 'center';
+    for (const pop of state.popups) {
+      const alpha = Math.max(0, 1 - pop.life / pop.maxLife);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.font = '900 13px system-ui, sans-serif';
+      ctx.lineWidth = 3.5;
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.88)';
+      ctx.strokeText(pop.text, pop.x, pop.y);
+      ctx.fillStyle = pop.color;
+      ctx.fillText(pop.text, pop.x, pop.y);
+      ctx.restore();
+    }
+
+    // 8. Warm Campfire / Hearth Firelight Glow Pools in world space at dusk/night!
+    const nightStrength = this.computeNightStrength(state.timeOfDay);
+    if (nightStrength > 0.08) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      for (const b of state.buildings) {
+        const wr = BUILDING_DEFS[b.kind].warmthRadius ?? 0;
+        if (wr <= 0) continue;
+        const flicker = 0.94 + Math.sin(state.simTime * 9 + b.x) * 0.06;
+        const g = ctx.createRadialGradient(b.x, b.y - 10, 10, b.x, b.y - 10, wr * 0.85 * flicker);
+        g.addColorStop(0, `rgba(255, 178, 72, ${0.34 * nightStrength})`);
+        g.addColorStop(0.55, `rgba(251, 146, 60, ${0.14 * nightStrength})`);
+        g.addColorStop(1, 'rgba(251, 146, 60, 0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(b.x, b.y - 10, wr * 0.85 * flicker, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    ctx.restore(); // End camera world transform
+
+    // 9. Atmospheric Day / Golden Hour / Cozy Night Tint Overlay (Zero ctx.filter!)
+    this.drawAtmosphereOverlay(ctx, state.timeOfDay);
+
+    ctx.restore();
+  }
+
+  private drawAnimatedWaterRipples(
+    ctx: CanvasRenderingContext2D,
+    t: number,
+    minX: number,
+    maxX: number
+  ): void {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(224, 248, 255, 0.45)';
+    ctx.lineWidth = 2.2;
+    ctx.lineCap = 'round';
+    const startX = Math.max(40, Math.floor(minX / 90) * 90);
+    const endX = Math.min(2360, maxX);
+    for (let x = startX; x <= endX; x += 90) {
+      const cy = 1375 + Math.sin(x * 0.0042) * 55;
+      const offset = ((t * 24 + x * 0.4) % 70) - 35;
+      ctx.beginPath();
+      ctx.moveTo(x + offset - 12, cy + Math.sin(t * 2 + x) * 8);
+      ctx.lineTo(x + offset + 12, cy + Math.sin(t * 2 + x) * 8);
+      ctx.stroke();
+    }
+    // Gentle organic water shimmer arcs inside the spring pond
+    const pulse = (Math.sin(t * 2.2) + 1) * 0.5;
+    ctx.strokeStyle = `rgba(224, 248, 255, ${0.28 + pulse * 0.22})`;
+    ctx.lineWidth = 2.4;
+    for (let i = 0; i < 4; i++) {
+      const ang = i * 1.55 + Math.sin(t * 0.7 + i) * 0.15;
+      ctx.beginPath();
+      ctx.ellipse(
+        POND_CENTER_X,
+        POND_CENTER_Y,
+        (POND_RX - 36) * (0.52 + i * 0.12),
+        (POND_RY - 28) * (0.52 + i * 0.12),
+        0,
+        ang,
+        ang + 0.75
+      );
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  private drawResourceNode(ctx: CanvasRenderingContext2D, n: ResourceNode): void {
+    // Lush hand-painted 2.5D green forest oaks in warm zones (snow pines reserved for northern highland!)
+    if (n.kind === 'tree' && n.y >= 640) {
+      this.drawLushGreenTree(ctx, n);
+      if (n.hp < n.maxHp) {
+        this.drawMiniBar(ctx, n.x, n.y - 82 * n.scale, 38, n.hp / n.maxHp, '#facc15');
+      }
       return;
     }
 
-    const lockedEnemy = p.lockOnEnemyId
-      ? state.enemies.find((e) => e.id === p.lockOnEnemyId && e.state !== 'dead') ?? null
-      : null;
-
-    const dist = p.bowAiming ? 4.4 : p.mode === 'mounted' ? 11.5 : lockedEnemy ? 8.2 : 8.6;
-    const pitch = Math.max(-0.22, Math.min(0.95, input.cameraPitch));
-    const camOffX = Math.sin(input.cameraYaw) * Math.cos(pitch) * dist;
-    const camOffY = Math.sin(pitch) * dist + 2.25;
-    const camOffZ = Math.cos(input.cameraYaw) * Math.cos(pitch) * dist;
-
-    const targetCamX = p.x + camOffX;
-    const targetCamZ = p.z + camOffZ;
-    const desiredCamY = p.y + camOffY;
-    const terrainAtCam = Math.max(
-      getTerrainHeight(targetCamX, targetCamZ),
-      sampleWalkableSurface(targetCamX, desiredCamY + 1.5, targetCamZ).floorY
-    );
-    const targetCamY = Math.max(terrainAtCam + 1.35, desiredCamY);
-
-    const alpha = 0.2;
-    this.camX += (targetCamX - this.camX) * alpha;
-    this.camY += (targetCamY - this.camY) * alpha;
-    this.camZ += (targetCamZ - this.camZ) * alpha;
-
-    const shake = state.screenShake > 0 ? (Math.random() - 0.5) * state.screenShake * 0.45 : 0;
-    this.camera.position.set(this.camX + shake, this.camY + shake, this.camZ);
-
-    // When Z-targeting lock-on is active, bias lookAt slightly toward the locked enemy for Zelda combat framing!
-    if (lockedEnemy) {
-      this.lookX = p.x * 0.65 + lockedEnemy.x * 0.35;
-      this.lookY = (p.y + 1.35) * 0.65 + (lockedEnemy.y + 1.45) * 0.35;
-      this.lookZ = p.z * 0.65 + lockedEnemy.z * 0.35;
-    } else {
-      this.lookX = p.x;
-      this.lookY = p.y + 1.35;
-      this.lookZ = p.z;
+    let spriteId = 'node_fallen_branch';
+    let scale = n.scale;
+    if (n.kind === 'tree') {
+      spriteId = 'env_snow_pine';
+      scale *= 1.16;
+    } else if (n.kind === 'berry_bush') {
+      spriteId = 'wilds_berry_bush';
+      scale *= 0.96;
+    } else if (n.kind === 'stone') {
+      spriteId = 'node_stone_outcrop';
+      scale *= 1.0;
+    } else if (n.kind === 'iron') {
+      spriteId = 'node_iron_container';
+      scale *= 0.92;
     }
-    this.camera.lookAt(this.lookX, this.lookY, this.lookZ);
+
+    drawContactShadow(ctx, n.x, n.y + 4, 24 * n.scale, 11 * n.scale, 0.24);
+    const ok = drawManagedSprite(ctx, this.assets, spriteId, {
+      x: n.x,
+      y: n.y,
+      scale,
+      hitFlash: n.hitFlash > 0,
+    });
+    if (!ok) {
+      ctx.fillStyle = n.kind === 'berry_bush' ? '#16a34a' : '#78350f';
+      ctx.beginPath();
+      ctx.arc(n.x, n.y - 16, 18, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    if (n.hp < n.maxHp) {
+      this.drawMiniBar(ctx, n.x, n.y - 46 * n.scale, 38, n.hp / n.maxHp, '#facc15');
+    }
   }
 
-  private computeProjectedOverlays(
+  private drawLushGreenTree(ctx: CanvasRenderingContext2D, n: ResourceNode): void {
+    const s = n.scale;
+    drawContactShadow(ctx, n.x, n.y + 5, 34 * s, 14 * s, 0.28);
+    ctx.save();
+    ctx.translate(n.x, n.y);
+    ctx.scale(s, s);
+
+    // Flared warm bark trunk + roots
+    const trunkGrad = ctx.createLinearGradient(-10, -34, 10, 4);
+    trunkGrad.addColorStop(0, '#8d5730');
+    trunkGrad.addColorStop(0.55, '#6b3e1e');
+    trunkGrad.addColorStop(1, '#4a2912');
+    ctx.fillStyle = trunkGrad;
+    ctx.beginPath();
+    ctx.moveTo(-12, 4);
+    ctx.quadraticCurveTo(-7, -14, -8, -36);
+    ctx.lineTo(8, -36);
+    ctx.quadraticCurveTo(7, -14, 12, 4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#3b1f0d';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    // Multi-layered painterly sunlit emerald foliage canopy
+    const puffs: ReadonlyArray<[number, number, number, string, string]> = [
+      [-18, -46, 22, '#2d7a36', '#1e5726'],
+      [19, -44, 21, '#266b2e', '#1a4c21'],
+      [0, -58, 28, '#3d9942', '#266f2d'],
+      [-12, -62, 19, '#57b84e', '#328238'],
+      [12, -60, 18, '#4ba845', '#2a7531'],
+      [0, -72, 17, '#72cf5a', '#3d9440'],
+    ];
+    for (const [px, py, r, lightCol, darkCol] of puffs) {
+      const g = ctx.createRadialGradient(px - r * 0.28, py - r * 0.3, r * 0.15, px, py, r);
+      g.addColorStop(0, lightCol);
+      g.addColorStop(1, darkCol);
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(px, py, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    if (n.hitFlash > 0) {
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
+      ctx.beginPath();
+      ctx.arc(0, -56, 36, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  private drawBuilding(
+    ctx: CanvasRenderingContext2D,
     state: Readonly<WildsWorldState>,
-    width: number,
-    height: number
-  ): ProjectedOverlay {
-    const v = new THREE.Vector3();
-    const project = (wx: number, wy: number, wz: number): { x: number; y: number } | null => {
-      v.set(wx, wy, wz).project(this.camera);
-      if (v.z > 1) return null;
-      return {
-        x: (v.x * 0.5 + 0.5) * width,
-        y: (-v.y * 0.5 + 0.5) * height,
-      };
-    };
+    b: BuildingEntity
+  ): void {
+    const def = BUILDING_DEFS[b.kind];
+    let spriteId = def.spriteId;
+    if (b.kind === 'boss_hall') {
+      const rDef = SETTLEMENT_RANKS[Math.min(SETTLEMENT_RANKS.length - 1, state.settlementRank - 1)];
+      spriteId = rDef.hqSpriteId;
+    } else if (b.kind === 'farm_plot') {
+      spriteId = b.growth >= 0.95 ? 'wilds_farm_ripe' : 'wilds_farm_sprout';
+    }
 
-    const showStam =
-      state.player.stamina < state.player.maxStamina - 0.5 ||
-      state.player.bonusStamina > 0 ||
-      state.player.mode === 'climbing' ||
-      state.player.mode === 'gliding';
-    const staminaScreen = showStam
-      ? project(state.player.x + 1.1, state.player.y + 1.5, state.player.z)
-      : null;
+    drawContactShadow(ctx, b.x, b.y + 4, def.radius * 0.92, def.radius * 0.42, 0.25);
+    const ok = drawManagedSprite(ctx, this.assets, spriteId, {
+      x: b.x,
+      y: b.y,
+      scale: def.scale,
+      hitFlash: b.hitFlash > 0,
+    });
+    if (!ok) {
+      ctx.fillStyle = '#92400e';
+      ctx.fillRect(b.x - 24, b.y - 34, 48, 36);
+    }
 
-    let lockOnScreen: ProjectedOverlay['lockOnScreen'] = null;
-    if (state.player.lockOnEnemyId) {
-      const target = state.enemies.find(
-        (e) => e.id === state.player.lockOnEnemyId && e.state !== 'dead'
-      );
-      if (target) {
-        const sp = project(target.x, target.y + (target.kind === 'sky_boss' ? 3.1 : 1.35), target.z);
-        if (sp) {
-          lockOnScreen = { x: sp.x, y: sp.y, nameJa: target.nameJa };
-        }
+    // Farm plot growth / watered / ripe harvest indicator!
+    if (b.kind === 'farm_plot') {
+      if (b.growth >= 1) {
+        const bob = Math.sin(state.simTime * 5) * 3;
+        this.drawTagPill(ctx, b.x, b.y - 42 + bob, '🌾 収穫OK [E]', 'rgba(202, 138, 4, 0.94)');
+      } else {
+        this.drawMiniBar(
+          ctx,
+          b.x,
+          b.y - 36,
+          48,
+          b.growth,
+          b.wateredTimer > 0 ? '#38bdf8' : '#4ade80',
+          b.wateredTimer > 0 ? '💧成長中' : `${Math.round(b.growth * 100)}%`
+        );
       }
+    } else if (b.kind === 'boss_hall') {
+      const rDef = SETTLEMENT_RANKS[Math.min(SETTLEMENT_RANKS.length - 1, state.settlementRank - 1)];
+      this.drawTagPill(ctx, b.x, b.y - 84, `👑 Rank${rDef.rank} ${rDef.titleJa}`, 'rgba(15, 23, 42, 0.85)');
     }
-
-    const popups: ProjectedOverlay['popups'] = [];
-    for (const pop of state.popups) {
-      const sp = project(pop.x, pop.y, pop.z);
-      if (!sp) continue;
-      popups.push({
-        x: sp.x,
-        y: sp.y,
-        text: pop.text,
-        color: pop.color,
-        alpha: Math.max(0, 1 - pop.life / pop.maxLife),
-      });
-    }
-
-    const enemyBars: ProjectedOverlay['enemyBars'] = [];
-    for (const e of state.enemies) {
-      if (e.state === 'dead') continue;
-      if (e.hp >= e.maxHp && e.kind !== 'sky_boss' && e.id !== state.player.lockOnEnemyId) continue;
-      const d = Math.hypot(e.x - state.player.x, e.z - state.player.z, e.y - state.player.y);
-      if (d > (e.kind === 'sky_boss' ? 42 : 24)) continue;
-      const sp = project(e.x, e.y + (e.kind === 'sky_boss' ? 5.8 : 2.35), e.z);
-      if (!sp) continue;
-      enemyBars.push({
-        x: sp.x,
-        y: sp.y,
-        nameJa: e.nameJa,
-        ratio: Math.max(0, e.hp / e.maxHp),
-        isBoss: e.kind === 'sky_boss',
-      });
-    }
-
-    return { staminaScreen, lockOnScreen, popups, enemyBars };
   }
-}
 
-function rebuildContraptionGroup(c: Readonly<Contraption>): THREE.Group {
-  const grp = new THREE.Group();
-  const glueMat = makeVinylMat('#22c55e', {
-    emissive: '#16a34a',
-    emissiveIntensity: 0.45,
-    roughness: 0.3,
-  });
-  c.parts.forEach((p: ContraptionPart, idx: number) => {
-    const pm = buildPartMesh(p.kind, false);
-    pm.position.set(p.lx, p.ly, p.lz);
-    pm.rotation.y = p.yaw;
-    grp.add(pm);
-    if (idx > 0) {
-      const glue = new THREE.Mesh(new THREE.SphereGeometry(0.16, 8, 8), glueMat);
-      glue.position.set(p.lx * 0.72, p.ly, p.lz * 0.72);
-      grp.add(glue);
+  private drawPlacementGhost(
+    ctx: CanvasRenderingContext2D,
+    state: Readonly<WildsWorldState>,
+    kind: BuildingKind,
+    pointer: { x: number; y: number; hasPointer: boolean }
+  ): void {
+    const def = BUILDING_DEFS[kind];
+    const worldPt = pointer.hasPointer
+      ? this.screenToWorld(pointer.x, pointer.y)
+      : {
+          x: state.player.x + Math.cos(state.player.moveAngle) * 86,
+          y: state.player.y + Math.sin(state.player.moveAngle) * 72,
+        };
+    const check = canPlaceBuildingAt(state, kind, worldPt.x, worldPt.y);
+
+    ctx.save();
+    ctx.fillStyle = check.ok ? 'rgba(74, 222, 128, 0.25)' : 'rgba(248, 113, 113, 0.3)';
+    ctx.strokeStyle = check.ok ? '#4ade80' : '#f87171';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.ellipse(worldPt.x, worldPt.y, def.radius, def.radius * 0.66, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    drawManagedSprite(ctx, this.assets, def.spriteId, {
+      x: worldPt.x,
+      y: worldPt.y,
+      scale: def.scale,
+      alpha: 0.65,
+    });
+    this.drawTagPill(
+      ctx,
+      worldPt.x,
+      worldPt.y - 56,
+      check.ok ? `クリックで建設: ${def.nameJa}` : check.reason ?? '建設不可',
+      check.ok ? 'rgba(22, 101, 52, 0.9)' : 'rgba(153, 27, 27, 0.92)'
+    );
+    ctx.restore();
+  }
+
+  private drawMiniBar(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    w: number,
+    ratio: number,
+    color: string,
+    label?: string
+  ): void {
+    const clamped = Math.max(0, Math.min(1, ratio));
+    ctx.save();
+    if (label) {
+      ctx.font = '800 10px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.85)';
+      ctx.strokeText(label, x, y - 5);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(label, x, y - 5);
     }
-  });
-  return grp;
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+    ctx.fillRect(x - w * 0.5, y, w, 5);
+    ctx.fillStyle = color;
+    ctx.fillRect(x - w * 0.5 + 1, y + 1, (w - 2) * clamped, 3);
+    ctx.restore();
+  }
+
+  private drawTagPill(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    text: string,
+    bg: string
+  ): void {
+    ctx.save();
+    ctx.font = '800 10.5px system-ui, sans-serif';
+    const tw = ctx.measureText(text).width + 12;
+    ctx.fillStyle = bg;
+    ctx.beginPath();
+    ctx.roundRect(x - tw * 0.5, y - 10, tw, 18, 9);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, x, y - 0.5);
+    ctx.restore();
+  }
+
+  private computeNightStrength(hour: number): number {
+    if (hour >= 20 || hour < 5) return 1;
+    if (hour >= 17.5 && hour < 20) return (hour - 17.5) / 2.5;
+    if (hour >= 5 && hour < 7.5) return 1 - (hour - 5) / 2.5;
+    return 0;
+  }
+
+  private drawAtmosphereOverlay(ctx: CanvasRenderingContext2D, hour: number): void {
+    // Warm golden sunset / sunrise glow
+    const dusk =
+      Math.exp(-Math.pow((hour - 18.0) / 1.5, 2)) +
+      Math.exp(-Math.pow((hour - 6.2) / 1.3, 2));
+    if (dusk > 0.05) {
+      ctx.fillStyle = `rgba(251, 146, 60, ${Math.min(0.22, dusk * 0.2)})`;
+      ctx.fillRect(0, 0, this.viewW, this.viewH);
+    }
+    const night = this.computeNightStrength(hour);
+    if (night > 0.02) {
+      ctx.fillStyle = `rgba(12, 24, 58, ${night * 0.36})`;
+      ctx.fillRect(0, 0, this.viewW, this.viewH);
+    }
+  }
 }
